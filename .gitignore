@@ -1,0 +1,34 @@
+# Generated builds, browser profiles, history and test output
+/dist/
+/src/*.o
+__pycache__/
+*.pyc
+
+# Local rollback snapshots and scratch documents
+/versions/
+/title-edit-copy.md
+/assets/moyue-icon-previous.png
+/src/moyue-previous.ico
+
+# Local credentials and editor state
+.env
+.env.*
+!.env.example
+.vs/
+.idea/
+
+# Keep only the native x64 loader and license from the extracted SDK.
+# Compilation uses the checked-in third_party/WebView2.h.
+/third_party/*.nupkg
+/third_party/*.zip
+/third_party/webview2-sdk/*
+!/third_party/webview2-sdk/LICENSE.txt
+!/third_party/webview2-sdk/NOTICE.txt
+!/third_party/webview2-sdk/runtimes/
+/third_party/webview2-sdk/runtimes/*
+!/third_party/webview2-sdk/runtimes/win-x64/
+/third_party/webview2-sdk/runtimes/win-x64/*
+!/third_party/webview2-sdk/runtimes/win-x64/native/
+/third_party/webview2-sdk/runtimes/win-x64/native/*
+!/third_party/webview2-sdk/runtimes/win-x64/native/WebView2Loader.dll
+

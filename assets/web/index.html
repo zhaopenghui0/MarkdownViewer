@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' https: data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' https: data: file: blob:">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="toastui-editor.min.css">
+  <style>
+    :root { --ink:#252a34; --muted:#7a8393; --line:#e8e9ed; --side:#fafafa; --blue:#4385c5; }
+    * { box-sizing:border-box; }
+    html,body,#app { width:100%; height:100%; margin:0; overflow:hidden; background:#fff; color:var(--ink); font-family:"Segoe UI","Microsoft YaHei",sans-serif; }
+    #app { display:flex; }
+    #sidebar { width:244px; flex:0 0 244px; background:var(--side); border-right:1px solid var(--line); overflow:auto; transition:width .16s ease, flex-basis .16s ease; }
+    #sidebar.collapsed { width:0; flex-basis:0; overflow:hidden; border:0; }
+    #side-title { padding:18px 18px 12px; font-size:12px; font-weight:700; color:var(--muted); letter-spacing:.06em; }
+    #outline { padding:0 8px 18px; }
+    .outline-item { display:block; width:100%; padding:5px 10px; border:0; background:transparent; color:#535b68; text-align:left; cursor:pointer; border-radius:5px; font:14px/1.35 "Segoe UI","Microsoft YaHei",sans-serif; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .outline-item:hover,.outline-item.active { background:#edf3fa; color:#2b6fb2; }
+    #main { min-width:0; flex:1; display:flex; flex-direction:column; }
+    #header { position:relative; z-index:10; height:38px; flex:0 0 38px; display:flex; align-items:center; gap:10px; border-bottom:1px solid var(--line); padding:0 12px; background:#fff; }
+    #toggle, #format-toggle, #history-toggle { width:28px; height:28px; border:1px solid transparent; border-radius:6px; background:transparent; color:#56606d; cursor:pointer; display:grid; place-items:center; padding:0; }
+    #toggle:hover, #format-toggle:hover, #history-toggle:hover { background:#f0f3f6; border-color:#e2e6eb; }
+    #toggle svg, #format-toggle svg, #history-toggle svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+    #history-toggle { width:auto; grid-auto-flow:column; gap:4px; padding:0 7px; font:13px/1 "Segoe UI","Microsoft YaHei",sans-serif; }
+    #toggle .toggle-chevron { transition:transform .16s ease; transform-origin:center; }
+    #sidebar.collapsed + #main #toggle .toggle-chevron { transform:rotate(180deg); }
+    #file { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#6c7480; font-size:13px; }
+    #state { margin-left:auto; color:var(--muted); font-size:12px; }
+    #history-wrap { position:relative; z-index:11; }
+    #history-menu { display:none; position:absolute; z-index:20; top:34px; left:0; width:330px; max-height:320px; overflow:auto; padding:6px; border:1px solid #dfe3e8; border-radius:8px; background:#fff; box-shadow:0 10px 25px rgba(24,35,52,.14); }
+    #history-wrap.open #history-menu { display:block; }
+    .history-empty { padding:12px; color:var(--muted); font-size:13px; }
+    .history-item { display:block; width:100%; padding:8px 10px; border:0; border-radius:5px; background:transparent; text-align:left; cursor:pointer; color:#394150; }
+    .history-item:hover { background:#edf3fa; color:#2b6fb2; }
+    .history-name { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; }
+    .history-path { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:3px; color:#89919e; font-size:11px; }
+    #editor { min-height:0; flex:1; }
+    .toastui-editor-defaultUI { border:0; border-radius:0; height:100% !important; font-family:"Segoe UI","Microsoft YaHei",sans-serif; }
+    .toastui-editor-toolbar { border-bottom:1px solid var(--line); background:#fff; padding:7px 12px; }
+    .toastui-editor-toolbar-icons { opacity:.74; }
+    /* The formatting ribbon is optional: keep the document focused by default,
+       and reveal it explicitly from the compact header button. */
+    #app.toolbar-collapsed .toastui-editor-toolbar { display:none; }
+    .toastui-editor-main { background:#fff; }
+    /* WYSIWYG is the only editing surface in this application.  Toast UI's
+       vertical preview reserves half of the window even when that preview is
+       unused, so force the editable canvas to own the full content width. */
+    .toastui-editor-md-preview { display:none !important; }
+    .toastui-editor-md-container,
+    .toastui-editor-ww-container { width:100% !important; background:#fff; }
+    .toastui-editor-contents { width:100%; max-width:none; margin:0; padding:42px 60px 88px; font-size:16px; line-height:1.82; color:#2f3540; }
+    .toastui-editor-contents h1,.toastui-editor-contents h2,.toastui-editor-contents h3 { color:#252a34; letter-spacing:-.015em; }
+    .toastui-editor-contents h1 { font-size:2.05em; margin-top:1.2em; }
+    .toastui-editor-contents h2 { font-size:1.55em; border-bottom:0; margin-top:1.45em; }
+    .toastui-editor-contents h3 { font-size:1.22em; margin-top:1.35em; }
+    .toastui-editor-contents p { margin:0 0 .84em; }
+    .toastui-editor-contents table { width:100%; margin:1.15em 0; border-color:#e1e4e8; }
+    .toastui-editor-contents th { background:#f6f7f8; font-weight:700; }
+    .toastui-editor-contents td,.toastui-editor-contents th { padding:9px 13px; border-color:#e1e4e8; }
+    .toastui-editor-contents pre { border-radius:10px; background:#f6f7f8; padding:17px 19px; margin:1.05em 0; border:1px solid #eceef1; }
+    .toastui-editor-contents code { border-radius:4px; background:#f3f4f5; padding:2px 5px; color:#c15b31; }
+    .toastui-editor-contents pre code { background:transparent; padding:0; color:#34455c; }
+    .toastui-editor-contents img { display:block; max-width:100%; height:auto; margin:1em auto; }
+    @media (max-width:760px) { #sidebar { width:190px; flex-basis:190px; } .toastui-editor-contents { width:100%; padding:28px 24px 60px; } }
+  </style>
+</head>
+<body>
+  <div id="app" class="toolbar-collapsed">
+    <aside id="sidebar"><div id="side-title">文档大纲</div><nav id="outline"></nav></aside>
+    <main id="main"><div id="header"><button id="toggle" title="收起大纲" aria-label="收起大纲"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="toggle-chevron" d="m14.5 5.5-6.5 6.5 6.5 6.5"/></svg></button><button id="format-toggle" title="展开格式工具" aria-label="展开格式工具"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8h14M5 12h14M5 16h14"/></svg></button><div id="history-wrap"><button id="history-toggle" title="历史文件" aria-label="历史文件"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 5v4h4M12 8v4l3 2"/></svg><span>历史</span></button><div id="history-menu" role="menu"></div></div><span id="file">未打开文件</span><span id="state">就绪</span></div><div id="editor"></div></main>
+  </div>
+  <script src="toastui-editor-all.min.js"></script>
+  <script>
+  (() => {
+    const byId = id => document.getElementById(id);
+    let currentPath = '', documentBase = '', changing = false, timer = 0;
+    function liveMarkdownPlugin({pmState:{Plugin, TextSelection}}) {
+      let composing=false, view=null, commitTimer=0;
+      function convert(state) {
+        const {selection, schema}=state, {$from}=selection;
+        if(!selection.empty || !$from.parent.isTextblock || $from.parent.type.spec.code) return null;
+        const parent=$from.parent, start=$from.start(), offset=$from.parentOffset;
+        const text=parent.textBetween(0,offset,'\n','\ufffc');
+        const inTable=Array.from({length:$from.depth},(_,depth)=>$from.node(depth+1).type.name).some(name=>/^table/.test(name));
+        let match;
+        if(parent.type===schema.nodes.paragraph && !inTable) {
+          if((match=/^(#{1,6})[ \t\u00a0\u3000]+/.exec(text))) {
+            return state.tr.delete(start,start+match[0].length)
+              .setNodeMarkup($from.before(),schema.nodes.heading,{level:match[1].length});
+          }
+          if((match=/^\[([ xX])\][ \t]+/.exec(text)) && $from.depth>1 && $from.node($from.depth-1).type===schema.nodes.listItem) {
+            const item=$from.node($from.depth-1);
+            return state.tr.delete(start,start+match[0].length)
+              .setNodeMarkup($from.before($from.depth-1),null,{...item.attrs,task:true,checked:match[1].toLowerCase()==='x'});
+          }
+          const bullet=/^[-+*][ \t]+/.exec(text), ordered=/^(\d{1,9})\.[ \t]+/.exec(text), quote=/^>[ \t]+/.exec(text);
+          match=bullet||ordered||quote;
+          if(match) {
+            const paragraph=parent.cut(match[0].length);
+            const block=quote ? schema.nodes.blockQuote.create(null,paragraph)
+              : (ordered?schema.nodes.orderedList:schema.nodes.bulletList).create(ordered?{order:Number(ordered[1])}:null,schema.nodes.listItem.create(null,paragraph));
+            const position=$from.before(), depth=quote?2:3;
+            const tr=state.tr.replaceWith(position,position+parent.nodeSize,block);
+            return tr.setSelection(TextSelection.create(tr.doc,position+depth+offset-match[0].length));
+          }
+        }
+        const inlineRules=[
+          {pattern:/(^|[^\\])(\*\*)(\S(?:[^\n]*?\S)?)\2$/,mark:'strong'},
+          {pattern:/(^|[^\\])(__)(\S(?:[^\n]*?\S)?)\2$/,mark:'strong'},
+          {pattern:/(^|[^\\])(`)([^`\n]+)\2$/,mark:'code'},
+          {pattern:/(^|[^\\])(~~)(\S(?:[^\n]*?\S)?)\2$/,mark:'strike'},
+          {pattern:/(^|[^\\*])(\*)([^*\s](?:[^*\n]*?[^*\s])?)\2$/,mark:'emph'},
+          {pattern:/(^|[^\\\w_])(_)([^_\s](?:[^_\n]*?[^_\s])?)\2$/,mark:'emph'}
+        ];
+        for(const rule of inlineRules) {
+          match=rule.pattern.exec(text);
+          if(!match) continue;
+          const from=start+match.index+match[1].length, size=match[2].length, end=from+size*2+match[3].length;
+          if(schema.marks.code && state.doc.rangeHasMark(from,end,schema.marks.code)) continue;
+          return state.tr.delete(end-size,end).delete(from,from+size)
+            .addMark(from,from+match[3].length,schema.marks[rule.mark].create()).removeStoredMark(schema.marks[rule.mark]);
+        }
+        match=/(^|[^\\!])\[([^\]\n]+)\]\(([^\s)]+)\)$/.exec(text);
+        if(match) {
+          const from=start+match.index+match[1].length, end=start+offset;
+          if(!state.doc.rangeHasMark(from,end,schema.marks.code)) {
+            return state.tr.delete(from+1+match[2].length,end).delete(from,from+1)
+              .addMark(from,from+match[2].length,schema.marks.link.create({linkUrl:match[3]})).removeStoredMark(schema.marks.link);
+          }
+        }
+        return null;
+      }
+      return {wysiwygPlugins:[()=>new Plugin({
+        appendTransaction(transactions,_previous,state) {
+          if(changing || composing || !view || view.composing || !view.hasFocus()) return null;
+          if(!transactions.some(tr=>tr.docChanged || tr.getMeta('markdown-composition-commit'))) return null;
+          return convert(state);
+        },
+        props:{
+          handleDOMEvents:{
+            compositionstart(){composing=true;return false;},
+            compositionend(currentView){
+              composing=false;
+              clearTimeout(commitTimer);
+              commitTimer=setTimeout(()=>{if(!currentView.isDestroyed)currentView.dispatch(currentView.state.tr.setMeta('markdown-composition-commit',true));},0);
+              return false;
+            }
+          },
+          handleKeyDown(currentView,event) {
+            if(event.key!=='Enter' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || event.isComposing || composing || changing) return false;
+            const {state}=currentView, {$from,empty}=state.selection;
+            if(!empty || $from.parent.type!==state.schema.nodes.paragraph || $from.depth!==1 || $from.parentOffset!==$from.parent.content.size) return false;
+            const text=$from.parent.textContent, start=$from.before();
+            const fence=/^(?:```|~~~)([\w+-]*)$/.exec(text);
+            if(fence) {
+              const tr=state.tr.delete($from.start(),$from.end()).setNodeMarkup(start,state.schema.nodes.codeBlock,{language:fence[1]});
+              currentView.dispatch(tr.scrollIntoView()); return true;
+            }
+            if(/^(?:-{3,}|\*{3,}|_{3,})$/.test(text)) {
+              const tr=state.tr.replaceWith(start,start+$from.parent.nodeSize,[state.schema.nodes.thematicBreak.create(),state.schema.nodes.paragraph.create()]);
+              currentView.dispatch(tr.setSelection(TextSelection.create(tr.doc,start+2)).scrollIntoView()); return true;
+            }
+            return false;
+          }
+        },
+        view(currentView){view=currentView;return {destroy(){clearTimeout(commitTimer);view=null;}};}
+      })]};
+    }
+    const editor = new toastui.Editor({
+      el: byId('editor'), height:'100%', initialEditType:'wysiwyg', previewStyle:'tab',
+      hideModeSwitch:true, usageStatistics:false, autofocus:false, plugins:[liveMarkdownPlugin],
+      toolbarItems:[['heading','bold','italic','strike'],['hr','quote'],['ul','ol','task'],['table','link','image'],['code','codeblock'],['scrollSync']]
+    });
+    function baseName(path) { return path ? path.replace(/^.*[\\/]/,'') : '未打开文件'; }
+    // History is supplied and persisted by the native shell. WebView localStorage
+    // may be cleared with the browser profile, so it must not be the source of truth.
+    let historyEntries = [];
+    function readHistory() { return historyEntries; }
+    function openHistory(path) {
+      if(!path) return;
+      byId('history-wrap').classList.remove('open');
+      byId('state').textContent='正在打开 '+baseName(path)+'…';
+      chrome.webview.postMessage('open-history:'+path);
+    }
+    function renderHistory() {
+      const menu=byId('history-menu'); menu.innerHTML=''; const entries=readHistory();
+      if(!entries.length) { const empty=document.createElement('div'); empty.className='history-empty'; empty.textContent='暂无历史文件'; menu.appendChild(empty); return; }
+      entries.forEach(path=>{ const item=document.createElement('button'); item.type='button'; item.className='history-item'; item.title=path;
+        const name=document.createElement('span'); name.className='history-name'; name.textContent=baseName(path);
+        const detail=document.createElement('span'); detail.className='history-path'; detail.textContent=path;
+        item.append(name,detail); let opening=false; const activateHistory=(event)=>{
+          if(event) { event.preventDefault(); event.stopPropagation(); }
+          if(opening) return; opening=true;
+          openHistory(path);
+        };
+        // Pointer-down runs before the document-level outside-click handler;
+        // click remains for keyboard activation.
+        item.addEventListener('pointerdown', activateHistory);
+        item.addEventListener('click', activateHistory);
+        menu.appendChild(item);
+      });
+    }
+    function setHistory(entries) {
+      historyEntries=Array.isArray(entries)?entries.filter(path=>typeof path==='string'&&path):[];
+      renderHistory();
+    }
+    function renderOutline(markdown) {
+      const outline = byId('outline'); outline.innerHTML='';
+      const headings=[]; const lines=markdown.split(/\r?\n/);
+      lines.forEach((line,index)=>{ const m=/^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line); if(m) headings.push({level:m[1].length,text:m[2].replace(/[*_`]/g,''),index}); });
+      function scrollParent(node) {
+        for(let current=node.parentElement; current && current!==document.body; current=current.parentElement){ const overflow=getComputedStyle(current).overflowY; if((overflow==='auto'||overflow==='scroll') && current.scrollHeight>current.clientHeight) return current; }
+        return null;
+      }
+      headings.forEach((h,order)=>{ const b=document.createElement('button'); b.className='outline-item'; b.textContent=h.text; b.style.paddingLeft=(10+(h.level-1)*14)+'px'; b.onclick=()=>{
+        // getRootElement() is Toast UI's editor host, not necessarily the
+        // rendered ProseMirror root. Query the visible WYSIWYG canvas itself.
+        const all=[...document.querySelectorAll('.toastui-editor-ww-container .toastui-editor-contents h1,.toastui-editor-ww-container .toastui-editor-contents h2,.toastui-editor-ww-container .toastui-editor-contents h3,.toastui-editor-ww-container .toastui-editor-contents h4,.toastui-editor-ww-container .toastui-editor-contents h5,.toastui-editor-ww-container .toastui-editor-contents h6')];
+        const normalized=h.text.trim(); const duplicateIndex=headings.slice(0,order+1).filter(item=>item.text.trim()===normalized).length-1;
+        const sameText=all.filter(item=>item.textContent.trim()===normalized);
+        const target=sameText[duplicateIndex] || all[order];
+        const surface=target && scrollParent(target);
+        if(target && surface){ const top=target.getBoundingClientRect().top-surface.getBoundingClientRect().top+surface.scrollTop-28; surface.scrollTop=Math.max(0,top); requestAnimationFrame(()=>{ surface.scrollTop=Math.max(0,top); }); [...outline.children].forEach(item=>item.classList.remove('active')); b.classList.add('active'); }
+      }; outline.appendChild(b); });
+    }
+    function patchImages() {
+      if(!documentBase) return;
+      byId('editor').querySelectorAll('img').forEach(img=>{ const raw=img.getAttribute('src')||''; if(raw && !/^(?:[a-z]+:|\/\/|#)/i.test(raw)) img.src=documentBase+raw.split('/').map(encodeURIComponent).join('/'); });
+    }
+    function notifyChange() { if(changing) return; clearTimeout(timer); timer=setTimeout(()=>{
+      const markdown=editor.getMarkdown();
+      renderOutline(markdown); patchImages(); byId('state').textContent='已修改'; chrome.webview.postMessage('changed:'+markdown);
+    },180); }
+    editor.on('change',notifyChange);
+    byId('toggle').onclick=()=>{ const collapsed=byId('sidebar').classList.toggle('collapsed'); const label=collapsed?'展开大纲':'收起大纲'; byId('toggle').title=label; byId('toggle').setAttribute('aria-label',label); };
+    byId('format-toggle').onclick=()=>{ const collapsed=byId('app').classList.toggle('toolbar-collapsed'); const label=collapsed?'展开格式工具':'收起格式工具'; byId('format-toggle').title=label; byId('format-toggle').setAttribute('aria-label',label); };
+    byId('history-toggle').onclick=(event)=>{
+      event.stopPropagation();
+      const entries=readHistory();
+      if(entries.length===1) { openHistory(entries[0]); return; }
+      byId('history-wrap').classList.toggle('open'); renderHistory();
+    };
+    document.addEventListener('click',event=>{ if(!byId('history-wrap').contains(event.target)) byId('history-wrap').classList.remove('open'); });
+    document.addEventListener('keydown',event=>{
+      const key=event.key.toLowerCase();
+      if(event.ctrlKey&&!event.altKey&&key==='y'){
+        event.preventDefault(); editor.exec('redo'); return;
+      }
+      if(event.ctrlKey&&event.altKey&&key==='l'){
+        event.preventDefault(); chrome.webview.postMessage('format-code:'+editor.getMarkdown()); return;
+      }
+      // The keyboard focus belongs to WebView2, not the native menu. Route
+      // file commands back to C++ so Ctrl+O/Ctrl+S work exactly like menus.
+      if(event.ctrlKey&&!event.altKey&&key==='s'){
+        event.preventDefault(); chrome.webview.postMessage('command:'+(event.shiftKey?'save-as':'save'));
+      } else if(event.ctrlKey&&!event.altKey&&key==='o'){
+        event.preventDefault(); chrome.webview.postMessage('command:open');
+      }
+    });
+    window.Moyue={
+      undo(){ editor.exec('undo'); },
+      redo(){ editor.exec('redo'); },
+      setFileMetadata(data){ currentPath=data.path||''; documentBase=data.base||''; byId('file').textContent=baseName(currentPath); setHistory(data.history); patchImages(); },
+      setDocument(data){ changing=true; currentPath=data.path||''; documentBase=data.base||''; const markdown=data.markdown||''; editor.setMarkdown(markdown,false); setHistory(data.history); byId('file').textContent=baseName(currentPath); byId('state').textContent='就绪'; renderOutline(markdown); setTimeout(()=>{try{patchImages();}finally{changing=false;}},0); },
+      setMarkdown(markdown){ changing=true; editor.setMarkdown(markdown||'',false); renderOutline(markdown||''); setTimeout(()=>{try{patchImages();}finally{changing=false;}},0); },
+      getMarkdown(){ return editor.getMarkdown(); },
+      markSaved(){ byId('state').textContent='已保存'; },
+      focus(){ editor.focus(); }
+    };
+    chrome.webview.postMessage('ready');
+  })();
+  </script>
+</body>
+</html>

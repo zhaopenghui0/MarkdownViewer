@@ -1,0 +1,5 @@
+#include <windows.h>
+#include "resource.h"
+
+IDR_MANIFEST RT_MANIFEST "app.manifest"
+ID_APP_ICON ICON "moyue.ico"
