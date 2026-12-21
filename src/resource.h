@@ -9,6 +9,7 @@
 #define IDM_EXIT                1004
 #define IDM_SAVE                1005
 #define IDM_SAVE_AS             1006
+#define IDM_NEW                 1007
 #define IDM_FIND                1010
 #define IDM_FIND_NEXT           1011
 #define IDM_COPY                1012

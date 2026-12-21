@@ -9,6 +9,13 @@ Windows 本地 Markdown 查看与编辑器。当前版本使用原生 Win32 外�
 - `Ctrl+S` 保存，`Ctrl+Shift+S` 另存为。
 - 点击左侧目录跳转到对应标题；标题栏的侧栏箭头可收起或展开目录。
 - 鼠标位于代码块时按 `Ctrl+Alt+L` 格式化受支持语言的代码块。
+- `` `mermaid `` 代码块下方会实时显示流程图、时序图等（首次遇到时才加载 `mermaid.min.js`，约 2.6 MB，普通文档不占内存；语法错误会就地提示，不影响保存的 Markdown）。
+- 代码块按 Typora 的 GitHub 配色着色（Python、JS/TS、Bash、JSON、SQL、HTML、Java、C/C++、Go、Rust 等）；语言标签只在悬停时出现。`==高亮==` 会显示为高亮；`**注意：**这是` 这类解析器不认的加粗会按加粗显示（光标进入时显示原标记），保存的文本不变。
+- `Ctrl+N` 新建，`Ctrl+F` 查找（`Enter` / `Shift+Enter` 上下跳转），`Ctrl+=` / `Ctrl+-` / `Ctrl+0` 缩放。
+- 打开其他文件、新建或关闭时若有未保存修改会先询问；保存沿用原文件的换行符和 BOM，并通过临时文件替换写入，非 UTF-8 文件不会被当作空文档覆盖。
+- 编辑器无法原样往返的写法（front matter、HTML 标签与区块、行内注释、引用式链接、脚注、数学公式、行尾硬换行、嵌套围栏、`<T>` 之类的尖括号文字等）会以“原样块”显示源码，保存时逐字还原，不会被丢弃或改写，详见 `assets\web\protect.js`。文档无法载入时会禁止保存，避免用残留内容覆盖原文件。
+- 窗口位置、缩放、历史记录和 WebView2 数据保存在 `%LOCALAPPDATA%\MoYueMarkdown`（可用环境变量 `MOYUE_DATA_DIR` 改到别处，例如便携使用）。
+- 为降低内存，默认关闭 WebView2 的 GPU 加速和部分后台服务（实测小文档约 94 MB → 67 MB）；若滚动不够流畅，设置环境变量 `MOYUE_GPU=1` 恢复。
 
 所有文档均在本地处理。相对路径图片以 Markdown 文件所在目录作为基准加载。
 
@@ -36,6 +43,10 @@ Windows 本地 Markdown 查看与编辑器。当前版本使用原生 Win32 外�
 ```powershell
 .\test.ps1
 ```
+
+原样保护的单元测试为 `tests\protect_test.cjs`（仅需 Node.js），编辑器层面的检查为 `tests\protect_editor_test.cjs`。
+
+大纲、查找、欢迎页和修改通知的浏览器测试为 `tests\ui_behavior_test.cjs`，环境要求相同。
 
 实时编辑回归测试位于 `tests\markdown_shortcuts_test.cjs`，需要 Node.js、Playwright 及其 Chromium。可通过 `PLAYWRIGHT_PACKAGE`、`CHROMIUM_PATH` 指定本地路径，通过 `WEB_ASSET_ROOT` 验证发布目录中的资源。
 

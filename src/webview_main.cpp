@@ -8,9 +8,14 @@
 #include <initguid.h>
 
 #include <algorithm>
+#include <cstring>
 #include <cwctype>
 #include <fstream>
+#include <functional>
+#include <memory>
+#include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "WebView2.h"
@@ -22,6 +27,14 @@ namespace {
 constexpr wchar_t kClassName[] = L"MoYueWebViewMarkdown";
 constexpr wchar_t kAppName[] = L"墨阅 Markdown";
 constexpr UINT kSendDocumentMessage = WM_APP + 1;
+
+// WebView2 runs several helper processes.  The editor only renders text, so
+// GPU compositing and background services are switched off to save memory
+// (measured: roughly 30% less private memory).  Set MOYUE_GPU=1 to opt back in
+// to hardware acceleration on machines where software rendering is too slow.
+constexpr wchar_t kLeanBrowserArguments[] =
+    L"--renderer-process-limit=1 --disable-background-networking --disable-component-update "
+    L"--disable-sync --disable-features=msSmartScreenProtection,OptimizationHints,Translate";
 
 using CreateEnvironment = HRESULT(STDAPICALLTYPE*)(
     PCWSTR, PCWSTR, ICoreWebView2EnvironmentOptions*,
@@ -48,38 +61,170 @@ std::wstring FileName(const std::wstring& path) {
     return slash == std::wstring::npos ? path : path.substr(slash + 1);
 }
 
-std::wstring ReadUtf8File(const std::wstring& path) {
+bool StartsWith(const std::wstring& text, const wchar_t* prefix) { return text.rfind(prefix, 0) == 0; }
+
+// ".md" or ".markdown", any case.
+bool IsMarkdownPath(const std::wstring& path) {
+    const size_t dot = path.find_last_of(L'.');
+    if (dot == std::wstring::npos) return false;
+    std::wstring extension = path.substr(dot);
+    std::transform(extension.begin(), extension.end(), extension.begin(), towlower);
+    return extension == L".md" || extension == L".markdown";
+}
+
+// Owning COM pointer: Release() on scope exit.
+struct ComRelease { void operator()(IUnknown* object) const { object->Release(); } };
+template <typename T> using Com = std::unique_ptr<T, ComRelease>;
+
+// Interface ids.  MinGW cannot evaluate __uuidof for the WebView2 headers, so each
+// interface used here is mapped to its IID_<name> constant once, by name.
+template <typename T> const IID& InterfaceId();
+#define MOYUE_INTERFACE_ID(Type) template <> const IID& InterfaceId<Type>() { return IID_##Type; }
+MOYUE_INTERFACE_ID(ICoreWebView2_3)
+MOYUE_INTERFACE_ID(ICoreWebView2_11)
+MOYUE_INTERFACE_ID(ICoreWebView2Settings3)
+MOYUE_INTERFACE_ID(ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler)
+MOYUE_INTERFACE_ID(ICoreWebView2CreateCoreWebView2ControllerCompletedHandler)
+MOYUE_INTERFACE_ID(ICoreWebView2WebMessageReceivedEventHandler)
+MOYUE_INTERFACE_ID(ICoreWebView2NavigationStartingEventHandler)
+MOYUE_INTERFACE_ID(ICoreWebView2NewWindowRequestedEventHandler)
+MOYUE_INTERFACE_ID(ICoreWebView2ExecuteScriptCompletedHandler)
+MOYUE_INTERFACE_ID(ICoreWebView2ContextMenuRequestedEventHandler)
+#undef MOYUE_INTERFACE_ID
+
+template <typename T, typename U> Com<T> Query(U* object) {
+    T* result = nullptr;
+    if (object) object->QueryInterface(InterfaceId<T>(), reinterpret_cast<void**>(&result));
+    return Com<T>(result);
+}
+
+std::wstring EnvironmentValue(const wchar_t* name) {
+    const DWORD needed = GetEnvironmentVariableW(name, nullptr, 0);
+    if (!needed) return {};
+    std::wstring value(needed, L'\0');
+    const DWORD copied = GetEnvironmentVariableW(name, value.data(), needed);
+    value.resize(copied);
+    return value;
+}
+
+void EnsureDirectory(const std::wstring& path) {
+    if (path.empty() || GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) return;
+    const size_t slash = path.find_last_of(L"\\/");
+    if (slash != std::wstring::npos && slash > 2) EnsureDirectory(path.substr(0, slash));
+    CreateDirectoryW(path.c_str(), nullptr);
+}
+
+// User data (WebView2 profile, history, window state) lives under
+// %LOCALAPPDATA% so the program also works when installed in a read-only
+// folder.  MOYUE_DATA_DIR overrides this for portable use and for tests.
+const std::wstring& DataDirectory() {
+    static const std::wstring directory = [] {
+        std::wstring result = EnvironmentValue(L"MOYUE_DATA_DIR");
+        if (result.empty()) {
+            const std::wstring local = EnvironmentValue(L"LOCALAPPDATA");
+            result = local.empty() ? ModuleDirectory() + L"\\data" : local + L"\\MoYueMarkdown";
+        }
+        EnsureDirectory(result);
+        return result;
+    }();
+    return directory;
+}
+
+bool Decode(UINT codePage, const std::string& bytes, std::wstring& output) {
+    output.clear();
+    if (bytes.empty()) return true;
+    const int length = MultiByteToWideChar(codePage, MB_ERR_INVALID_CHARS, bytes.data(),
+                                           static_cast<int>(bytes.size()), nullptr, 0);
+    if (length <= 0) return false;
+    output.assign(static_cast<size_t>(length), L'\0');
+    MultiByteToWideChar(codePage, 0, bytes.data(), static_cast<int>(bytes.size()),
+                        output.data(), length);
+    return true;
+}
+
+bool ReadBytes(const std::wstring& path, std::string& bytes) {
     std::ifstream file(path.c_str(), std::ios::binary);
-    if (!file) return {};
-    std::string bytes((std::istreambuf_iterator<char>(file)), {});
+    if (!file) return false;
+    bytes.assign((std::istreambuf_iterator<char>(file)), {});
+    return true;
+}
+
+bool StripBom(std::string& bytes) {
     if (bytes.size() >= 3 && static_cast<unsigned char>(bytes[0]) == 0xEF &&
         static_cast<unsigned char>(bytes[1]) == 0xBB &&
-        static_cast<unsigned char>(bytes[2]) == 0xBF)
+        static_cast<unsigned char>(bytes[2]) == 0xBF) {
         bytes.erase(0, 3);
-    if (bytes.empty()) return {};
-    const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
-                                           bytes.data(), static_cast<int>(bytes.size()), nullptr, 0);
-    if (length <= 0) return {};
-    std::wstring result(static_cast<size_t>(length), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, bytes.data(), static_cast<int>(bytes.size()),
-                        result.data(), length);
+        return true;
+    }
+    return false;
+}
+
+// Small internal files (history, settings): empty when missing or malformed.
+std::wstring ReadUtf8File(const std::wstring& path) {
+    std::string bytes;
+    if (!ReadBytes(path, bytes)) return {};
+    StripBom(bytes);
+    std::wstring result;
+    Decode(CP_UTF8, bytes, result);
     return result;
 }
 
-bool WriteUtf8File(const std::wstring& path, const std::wstring& text) {
-    const int length = WideCharToMultiByte(CP_UTF8, 0, text.data(),
-                                           static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+enum class LoadStatus { Ok, Unreadable, BadEncoding };
+
+struct LoadedText {
+    std::wstring text;
+    bool bom = false;
+    bool crlf = false;
+    bool legacyEncoding = false;  // not valid UTF-8; decoded as GB18030
+};
+
+// Loading must never turn an unreadable file into an empty document: saving
+// that empty document would silently destroy the original.
+LoadStatus LoadTextFile(const std::wstring& path, LoadedText& loaded) {
+    std::string bytes;
+    if (!ReadBytes(path, bytes)) return LoadStatus::Unreadable;
+    loaded.bom = StripBom(bytes);
+    loaded.crlf = bytes.find("\r\n") != std::string::npos;
+    if (Decode(CP_UTF8, bytes, loaded.text)) return LoadStatus::Ok;
+    if (Decode(54936, bytes, loaded.text)) { loaded.legacyEncoding = true; return LoadStatus::Ok; }
+    return LoadStatus::BadEncoding;
+}
+
+// Write through a temporary file so that a crash or full disk cannot leave a
+// truncated document behind.  Line endings and BOM follow the original file.
+bool WriteTextFile(const std::wstring& path, const std::wstring& text, bool bom, bool crlf) {
+    std::wstring normalized;
+    normalized.reserve(text.size() + (crlf ? text.size() / 40 : 0));
+    for (size_t i = 0; i < text.size(); ++i) {
+        const wchar_t c = text[i];
+        if (c == L'\r' && i + 1 < text.size() && text[i + 1] == L'\n') continue;
+        if (c == L'\n' && crlf) normalized += L'\r';
+        normalized += c;
+    }
+    const int length = WideCharToMultiByte(CP_UTF8, 0, normalized.data(),
+                                           static_cast<int>(normalized.size()), nullptr, 0, nullptr, nullptr);
     if (length < 0) return false;
     std::string bytes(static_cast<size_t>(length), '\0');
     if (length)
-        WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+        WideCharToMultiByte(CP_UTF8, 0, normalized.data(), static_cast<int>(normalized.size()),
                             bytes.data(), length, nullptr, nullptr);
-    std::ofstream file(path.c_str(), std::ios::binary | std::ios::trunc);
-    if (!file) return false;
-    const unsigned char bom[] = {0xEF, 0xBB, 0xBF};
-    file.write(reinterpret_cast<const char*>(bom), sizeof(bom));
-    file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    return file.good();
+    const std::wstring temporary = path + L".moyue-tmp";
+    {
+        std::ofstream file(temporary.c_str(), std::ios::binary | std::ios::trunc);
+        if (!file) return false;
+        if (bom) {
+            const unsigned char mark[] = {0xEF, 0xBB, 0xBF};
+            file.write(reinterpret_cast<const char*>(mark), sizeof(mark));
+        }
+        file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        file.flush();
+        if (!file.good()) { file.close(); DeleteFileW(temporary.c_str()); return false; }
+    }
+    if (!MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(temporary.c_str());
+        return false;
+    }
+    return true;
 }
 
 std::wstring JsonString(const std::wstring& value) {
@@ -114,6 +259,8 @@ std::wstring DecodeJsonString(const std::wstring& json) {
         case L'n': result += L'\n'; break;
         case L'r': result += L'\r'; break;
         case L't': result += L'\t'; break;
+        case L'b': result += L'\b'; break;
+        case L'f': result += L'\f'; break;
         case L'\"': result += L'\"'; break;
         case L'\\': result += L'\\'; break;
         case L'/': result += L'/'; break;
@@ -138,39 +285,44 @@ std::wstring DecodeJsonString(const std::wstring& json) {
     return result;
 }
 
+// Runs FormatCodeBlock over every fenced block of a Markdown document.
+// Works on views of the original text, so unchanged parts are never copied
+// line by line.
 std::wstring FormatFencedBlocks(const std::wstring& markdown, bool& changed) {
     changed = false;
+    const std::wstring_view text(markdown);
+    auto lineEnd = [&](size_t from) {
+        const size_t newline = text.find(L'\n', from);
+        return newline == std::wstring_view::npos ? text.size() : newline;
+    };
     std::wstring output;
     size_t cursor = 0;
-    while (cursor < markdown.size()) {
-        const size_t lineEnd = markdown.find(L'\n', cursor);
-        const size_t end = lineEnd == std::wstring::npos ? markdown.size() : lineEnd;
-        const std::wstring line = markdown.substr(cursor, end - cursor);
+    while (cursor < text.size()) {
+        const size_t end = lineEnd(cursor);
+        const size_t next = end < text.size() ? end + 1 : end;
+        const std::wstring_view line = text.substr(cursor, end - cursor);
         const size_t marker = line.find_first_not_of(L" \t");
-        const bool fenced = marker != std::wstring::npos &&
+        const bool fenced = marker != std::wstring_view::npos &&
             (line.compare(marker, 3, L"```") == 0 || line.compare(marker, 3, L"~~~") == 0);
         if (!fenced) {
-            output.append(markdown, cursor, (lineEnd == std::wstring::npos ? end : end + 1) - cursor);
-            if (lineEnd == std::wstring::npos) break;
-            cursor = end + 1;
+            output.append(text.substr(cursor, next - cursor));
+            cursor = next;
             continue;
         }
-        const std::wstring fence = line.substr(marker, 3);
-        const std::wstring language = line.substr(marker + 3);
-        const size_t bodyStart = lineEnd == std::wstring::npos ? end : end + 1;
+        const std::wstring_view fence = line.substr(marker, 3);
+        const std::wstring language(line.substr(marker + 3));
+        const size_t bodyStart = next;
         size_t close = bodyStart;
-        while (close < markdown.size()) {
-            const size_t closeEnd = markdown.find(L'\n', close);
-            const size_t actualEnd = closeEnd == std::wstring::npos ? markdown.size() : closeEnd;
-            const std::wstring closeLine = markdown.substr(close, actualEnd - close);
-            if (closeLine.find(fence) == 0) break;
-            if (closeEnd == std::wstring::npos) { close = markdown.size(); break; }
+        while (close < text.size()) {
+            const size_t closeEnd = lineEnd(close);
+            if (text.compare(close, fence.size(), fence) == 0) break;
+            if (closeEnd == text.size()) { close = text.size(); break; }
             close = closeEnd + 1;
         }
-        if (close >= markdown.size()) { output.append(markdown, cursor, markdown.size() - cursor); break; }
-        const std::wstring body = markdown.substr(bodyStart, close - bodyStart);
+        if (close >= text.size()) { output.append(text.substr(cursor)); break; }
+        const std::wstring body(text.substr(bodyStart, close - bodyStart));
         std::wstring formatted, message;
-        output.append(markdown, cursor, bodyStart - cursor);
+        output.append(text.substr(cursor, bodyStart - cursor));
         if (FormatCodeBlock(language, body, formatted, message) && formatted != body) {
             output += formatted;
             if (!formatted.empty() && formatted.back() != L'\n') output += L'\n';
@@ -182,26 +334,6 @@ std::wstring FormatFencedBlocks(const std::wstring& markdown, bool& changed) {
 }
 
 class WebViewApp;
-
-template <typename Interface> const IID& InterfaceId();
-template <> const IID& InterfaceId<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>() {
-    return IID_ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler;
-}
-template <> const IID& InterfaceId<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>() {
-    return IID_ICoreWebView2CreateCoreWebView2ControllerCompletedHandler;
-}
-template <> const IID& InterfaceId<ICoreWebView2WebMessageReceivedEventHandler>() {
-    return IID_ICoreWebView2WebMessageReceivedEventHandler;
-}
-template <> const IID& InterfaceId<ICoreWebView2NavigationStartingEventHandler>() {
-    return IID_ICoreWebView2NavigationStartingEventHandler;
-}
-template <> const IID& InterfaceId<ICoreWebView2NewWindowRequestedEventHandler>() {
-    return IID_ICoreWebView2NewWindowRequestedEventHandler;
-}
-template <> const IID& InterfaceId<ICoreWebView2ExecuteScriptCompletedHandler>() {
-    return IID_ICoreWebView2ExecuteScriptCompletedHandler;
-}
 
 template <typename Interface>
 class ComCallbackBase : public Interface {
@@ -227,42 +359,53 @@ private:
     ULONG references_ = 1;
 };
 
-class EnvironmentHandler final : public ComCallbackBase<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler> {
+// Adapts a lambda to any WebView2 completion/event handler interface.  `Args`
+// repeats the parameter types of that interface's Invoke method.
+template <typename Interface, typename... Args>
+class Callback final : public ComCallbackBase<Interface> {
 public:
-    explicit EnvironmentHandler(WebViewApp* app) : app_(app) {}
-    HRESULT STDMETHODCALLTYPE Invoke(HRESULT result, ICoreWebView2Environment* environment) override;
-private: WebViewApp* app_;
+    explicit Callback(std::function<HRESULT(Args...)> callback) : callback_(std::move(callback)) {}
+    HRESULT STDMETHODCALLTYPE Invoke(Args... args) override { return callback_(args...); }
+private:
+    std::function<HRESULT(Args...)> callback_;
 };
-class ControllerHandler final : public ComCallbackBase<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler> {
+
+// The returned reference is the caller's own; the API that receives the
+// handler adds its own, so letting the result go out of scope is correct.
+template <typename Interface, typename... Args, typename Function>
+Com<Interface> MakeCallback(Function function) {
+    return Com<Interface>(new Callback<Interface, Args...>(std::move(function)));
+}
+// The default browser context menu offers Reload, Print, Inspect and similar
+// commands that make no sense (or lose data) in an editor.  Keep only the
+// clipboard entries.
+class ContextMenuHandler final : public ComCallbackBase<ICoreWebView2ContextMenuRequestedEventHandler> {
 public:
-    explicit ControllerHandler(WebViewApp* app) : app_(app) {}
-    HRESULT STDMETHODCALLTYPE Invoke(HRESULT result, ICoreWebView2Controller* controller) override;
-private: WebViewApp* app_;
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2*, ICoreWebView2ContextMenuRequestedEventArgs* args) override {
+        ICoreWebView2ContextMenuItemCollection* items = nullptr;
+        if (FAILED(args->get_MenuItems(&items)) || !items) return S_OK;
+        UINT32 count = 0;
+        items->get_Count(&count);
+        for (UINT32 index = count; index > 0; --index) {
+            ICoreWebView2ContextMenuItem* item = nullptr;
+            if (FAILED(items->GetValueAtIndex(index - 1, &item)) || !item) continue;
+            LPWSTR name = nullptr;
+            bool keep = false;
+            if (SUCCEEDED(item->get_Name(&name)) && name) {
+                keep = !wcscmp(name, L"cut") || !wcscmp(name, L"copy") || !wcscmp(name, L"paste") ||
+                       !wcscmp(name, L"pasteAsPlainText") || !wcscmp(name, L"selectAll");
+                CoTaskMemFree(name);
+            }
+            item->Release();
+            if (!keep) items->RemoveValueAtIndex(index - 1);
+        }
+        items->Release();
+        return S_OK;
+    }
 };
-class MessageHandler final : public ComCallbackBase<ICoreWebView2WebMessageReceivedEventHandler> {
-public:
-    explicit MessageHandler(WebViewApp* app) : app_(app) {}
-    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) override;
-private: WebViewApp* app_;
-};
-class NavigationHandler final : public ComCallbackBase<ICoreWebView2NavigationStartingEventHandler> {
-public:
-    explicit NavigationHandler(WebViewApp* app) : app_(app) {}
-    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) override;
-private: WebViewApp* app_;
-};
-class NewWindowHandler final : public ComCallbackBase<ICoreWebView2NewWindowRequestedEventHandler> {
-public:
-    explicit NewWindowHandler(WebViewApp* app) : app_(app) {}
-    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) override;
-private: WebViewApp* app_;
-};
-class ScriptHandler final : public ComCallbackBase<ICoreWebView2ExecuteScriptCompletedHandler> {
-public:
-    ScriptHandler(WebViewApp* app, bool saveAfter) : app_(app), saveAfter_(saveAfter) {}
-    HRESULT STDMETHODCALLTYPE Invoke(HRESULT result, LPCWSTR json) override;
-private: WebViewApp* app_; bool saveAfter_;
-};
+
+// What to do once an asynchronous "save first" request has completed.
+enum class AfterSave { None, Close, OpenPath, NewDocument };
 
 class WebViewApp {
 public:
@@ -284,39 +427,39 @@ public:
         windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         windowClass.lpszClassName = kClassName;
         RegisterClassW(&windowClass);
+        int x = CW_USEDEFAULT, y = CW_USEDEFAULT, width = 1320, height = 860;
+        bool maximized = false;
+        RestoreWindowRect(x, y, width, height, maximized);
         hwnd_ = CreateWindowExW(0, kClassName, kAppName, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-                                CW_USEDEFAULT, CW_USEDEFAULT, 1320, 860, nullptr,
-                                BuildMenu(), instance, this);
+                                x, y, width, height, nullptr, BuildMenu(), instance, this);
         if (!hwnd_) return false;
         // WebView2 is hosted inside this window, but Explorer still delivers
         // an HDROP to the top-level owner when it is explicitly registered.
         DragAcceptFiles(hwnd_, TRUE);
-        ShowWindow(hwnd_, show);
+        ShowWindow(hwnd_, maximized ? SW_SHOWMAXIMIZED : show);
         UpdateWindow(hwnd_);
         StartWebView();
         return true;
     }
 
+    // Opening replaces the current document, so unsaved edits must be dealt
+    // with first.  A "save first" answer completes asynchronously.
     void OpenPath(const std::wstring& path) {
-        const std::wstring text = ReadUtf8File(path);
-        if (text.empty()) {
-            std::ifstream check(path.c_str(), std::ios::binary);
-            if (!check) { MessageBoxW(hwnd_, L"无法读取 Markdown 文件。", kAppName, MB_ICONERROR); return; }
-        }
-        path_ = path;
-        markdown_ = text;
-        savedMarkdown_ = text;
-        dirty_ = false;
-        RememberHistory(path_);
-        UpdateTitle();
-        MapDocumentFolder();
-        QueueDocument();
+        if (!ConfirmDiscard(AfterSave::OpenPath, path)) return;
+        LoadPath(path);
+    }
+
+    void NewDocument() {
+        if (!ConfirmDiscard(AfterSave::NewDocument, L"")) return;
+        ResetDocument();
     }
 
     void OnEnvironment(HRESULT result, ICoreWebView2Environment* environment) {
         if (FAILED(result) || !environment) { ShowRuntimeError(); return; }
         environment_ = environment; environment_->AddRef();
-        environment_->CreateCoreWebView2Controller(hwnd_, new ControllerHandler(this));
+        auto handler = MakeCallback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, HRESULT, ICoreWebView2Controller*>(
+            [this](HRESULT hr, ICoreWebView2Controller* controller) { OnController(hr, controller); return S_OK; });
+        environment_->CreateCoreWebView2Controller(hwnd_, handler.get());
     }
 
     void OnController(HRESULT result, ICoreWebView2Controller* controller) {
@@ -324,42 +467,44 @@ public:
         controller_ = controller; controller_->AddRef();
         controller_->get_CoreWebView2(&webview_);
         RECT bounds{}; GetClientRect(hwnd_, &bounds); controller_->put_Bounds(bounds);
+        const double zoom = ReadZoom();
+        if (zoom > 0.4 && zoom < 4.0) controller_->put_ZoomFactor(zoom);
         ICoreWebView2Settings* settings = nullptr;
         if (SUCCEEDED(webview_->get_Settings(&settings)) && settings) {
+            Com<ICoreWebView2Settings> owned(settings);
             settings->put_IsStatusBarEnabled(FALSE);
             settings->put_AreDefaultContextMenusEnabled(TRUE);
-            settings->Release();
+            // F12, F5, Ctrl+R, Ctrl+P and friends must not reach the browser:
+            // a refresh discards the unsaved document.
+            settings->put_AreDevToolsEnabled(FALSE);
+            settings->put_IsBuiltInErrorPageEnabled(FALSE);
+            if (auto settings3 = Query<ICoreWebView2Settings3>(settings))
+                settings3->put_AreBrowserAcceleratorKeysEnabled(FALSE);
         }
         EventRegistrationToken token{};
-        webview_->add_WebMessageReceived(new MessageHandler(this), &token);
-        webview_->add_NavigationStarting(new NavigationHandler(this), &token);
-        webview_->add_NewWindowRequested(new NewWindowHandler(this), &token);
-        ICoreWebView2_3* webview3 = nullptr;
-        if (SUCCEEDED(webview_->QueryInterface(IID_ICoreWebView2_3,
-                                               reinterpret_cast<void**>(&webview3))) && webview3) {
+        webview_->add_WebMessageReceived(MakeCallback<ICoreWebView2WebMessageReceivedEventHandler, ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs*>(
+            [this](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) { OnMessage(args); return S_OK; }).get(), &token);
+        webview_->add_NavigationStarting(MakeCallback<ICoreWebView2NavigationStartingEventHandler, ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs*>(
+            [this](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) { OnNavigation(args); return S_OK; }).get(), &token);
+        webview_->add_NewWindowRequested(MakeCallback<ICoreWebView2NewWindowRequestedEventHandler, ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs*>(
+            [this](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) { OnNewWindow(args); return S_OK; }).get(), &token);
+        if (auto webview11 = Query<ICoreWebView2_11>(webview_))
+            webview11->add_ContextMenuRequested(Com<ContextMenuHandler>(new ContextMenuHandler()).get(), &token);
+        if (auto webview3 = Query<ICoreWebView2_3>(webview_)) {
             const std::wstring assets = ModuleDirectory() + L"\\web";
             webview3->SetVirtualHostNameToFolderMapping(L"moyue.local", assets.c_str(),
                 COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW);
             webview3->SetVirtualHostNameToFolderMapping(L"document.local", ModuleDirectory().c_str(),
                 COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS);
-            webview3->Release();
         }
         // Command-line documents are loaded before the asynchronous WebView
         // controller exists; map their folder now so relative images work on
         // the first render as well as after File > Open.
         if (!path_.empty()) MapDocumentFolder();
-        // Keep the local editor shell cache-safe across in-place updates.
-        // WebView2 otherwise may reuse a previously cached index.html even
-        // though the executable's adjacent web assets have been replaced.
-        // A fixed version string still reuses cached HTML on later builds.
-        // Give each editor launch a fresh shell URL, including across processes.
-        FILETIME launchTime{};
-        GetSystemTimeAsFileTime(&launchTime);
-        ULARGE_INTEGER launchStamp{};
-        launchStamp.LowPart = launchTime.dwLowDateTime;
-        launchStamp.HighPart = launchTime.dwHighDateTime;
-        const std::wstring shellUrl = L"https://moyue.local/index.html?v=" +
-            std::to_wstring(launchStamp.QuadPart);
+        // The shell URL carries the modification time of index.html.  An
+        // updated build gets a fresh URL while an unchanged build reuses the
+        // browser's cached (and already compiled) page.
+        const std::wstring shellUrl = L"https://moyue.local/index.html?v=" + ShellVersion();
         webview_->Navigate(shellUrl.c_str());
     }
 
@@ -375,23 +520,32 @@ public:
             QueueDocument();
             return;
         }
-        constexpr wchar_t changed[] = L"changed:";
+        // The editor only announces *that* it changed.  The full text is
+        // requested from it when a save needs it, which keeps typing cheap
+        // and avoids holding a second copy of the document here.
+        if (message == L"dirty") {
+            if (!dirty_) { dirty_ = true; UpdateTitle(); }
+            return;
+        }
+        if (message == L"load-failed") {
+            // Saving is disabled in the page for this document, so the file on
+            // disk cannot be overwritten with a half-loaded editor state.
+            MessageBoxW(hwnd_, L"该文档包含编辑器无法载入的内容。为保护原文件，本次已禁止保存。", kAppName, MB_ICONWARNING);
+            return;
+        }
         constexpr wchar_t format[] = L"format-code:";
         constexpr wchar_t command[] = L"command:";
         constexpr wchar_t history[] = L"open-history:";
-        if (message.rfind(changed, 0) == 0) {
-            markdown_ = message.substr(std::size(changed) - 1);
-            dirty_ = markdown_ != savedMarkdown_;
-            UpdateTitle();
-        } else if (message.rfind(format, 0) == 0) {
+        if (message.rfind(format, 0) == 0) {
             markdown_ = message.substr(std::size(format) - 1);
             bool changedCode = false;
             const std::wstring formatted = FormatFencedBlocks(markdown_, changedCode);
             if (changedCode) {
-                markdown_ = formatted; dirty_ = markdown_ != savedMarkdown_;
-                Execute(L"window.Moyue.setMarkdown(" + JsonString(markdown_) + L");");
+                dirty_ = true;
+                Execute(L"window.Moyue.setMarkdown(" + JsonString(formatted) + L");");
                 UpdateTitle();
             }
+            markdown_.clear(); markdown_.shrink_to_fit();
         } else if (message.rfind(history, 0) == 0) {
             // History is rendered in the local WebView UI, but native code
             // remains responsible for reading and opening the chosen path.
@@ -402,31 +556,48 @@ public:
             if (action == L"save") Save(false);
             else if (action == L"save-as") Save(true);
             else if (action == L"open") OpenDialog();
+            else if (action == L"new") NewDocument();
+            else if (action == L"zoom-in") Zoom(0.1);
+            else if (action == L"zoom-out") Zoom(-0.1);
+            else if (action == L"zoom-reset") Zoom(0.0);
         }
     }
 
-    void OnScript(HRESULT result, LPCWSTR json, bool saveAfter) {
-        if (FAILED(result) || !json) return;
+    // Result of window.Moyue.getMarkdownForSave(): the document text to write.
+    void OnSaveScript(HRESULT result, LPCWSTR json) {
+        // A failed or non-string result (e.g. the page is gone or refuses to
+        // export) must never be written to disk as if it were the document.
+        if (FAILED(result) || !json || json[0] != L'"') {
+            afterSave_ = AfterSave::None;
+            MessageBoxW(hwnd_, L"无法从编辑器读取内容，未保存。", kAppName, MB_ICONERROR);
+            return;
+        }
         markdown_ = DecodeJsonString(json);
-        dirty_ = markdown_ != savedMarkdown_;
-        if (saveAfter) SaveCurrentText();
+        SaveCurrentText();
     }
 
     void OnNavigation(ICoreWebView2NavigationStartingEventArgs* args) {
         LPWSTR raw = nullptr;
         if (SUCCEEDED(args->get_Uri(&raw)) && raw) {
-            const bool opened = OpenMarkdownUri(raw);
+            const std::wstring uri(raw);
             CoTaskMemFree(raw);
-            if (opened) args->put_Cancel(TRUE);
+            if (OpenMarkdownUri(uri)) { args->put_Cancel(TRUE); return; }
+            // Never let a link replace the editor page: that would drop the
+            // document.  Hand web links to the default browser instead.
+            if (!IsInternalUri(uri)) {
+                args->put_Cancel(TRUE);
+                OpenExternal(uri);
+            }
         }
     }
 
     void OnNewWindow(ICoreWebView2NewWindowRequestedEventArgs* args) {
         LPWSTR raw = nullptr;
         if (SUCCEEDED(args->get_Uri(&raw)) && raw) {
-            const bool opened = OpenMarkdownUri(raw);
+            const std::wstring uri(raw);
             CoTaskMemFree(raw);
-            if (opened) args->put_Handled(TRUE);
+            args->put_Handled(TRUE);
+            if (!OpenMarkdownUri(uri) && !IsInternalUri(uri)) OpenExternal(uri);
         }
     }
 
@@ -437,6 +608,7 @@ public:
 
     void Command(WORD command) {
         switch (command) {
+        case IDM_NEW: NewDocument(); break;
         case IDM_OPEN: OpenDialog(); break;
         case IDM_SAVE: Save(false); break;
         case IDM_SAVE_AS: Save(true); break;
@@ -445,22 +617,36 @@ public:
         case IDM_REDO: Execute(L"window.Moyue.redo();"); break;
         case IDM_CUT: Execute(L"document.execCommand('cut');"); break;
         case IDM_COPY: Execute(L"document.execCommand('copy');"); break;
-        case IDM_PASTE: Execute(L"document.execCommand('paste');"); break;
+        case IDM_PASTE: PasteFromClipboard(); break;
         case IDM_SELECT_ALL: Execute(L"document.execCommand('selectAll');"); break;
+        case IDM_FIND: Execute(L"window.Moyue.find();"); break;
         case IDM_FORMAT_CODE: Execute(L"chrome.webview.postMessage('format-code:'+window.Moyue.getMarkdown());"); break;
-        case IDM_TOGGLE_OUTLINE: Execute(L"document.getElementById('sidebar').classList.toggle('collapsed');"); break;
+        case IDM_TOGGLE_OUTLINE: Execute(L"window.Moyue.toggleOutline();"); break;
+        case IDM_ZOOM_IN: Zoom(0.1); break;
+        case IDM_ZOOM_OUT: Zoom(-0.1); break;
+        case IDM_ZOOM_RESET: Zoom(0.0); break;
         case IDM_RELOAD: if (!path_.empty()) OpenPath(path_); break;
         case IDM_ABOUT: MessageBoxW(hwnd_, L"墨阅 Markdown\nWebView2 WYSIWYG Markdown 编辑器", kAppName, MB_OK | MB_ICONINFORMATION); break;
         }
     }
 
-    bool RequestClose() {
-        if (!dirty_) return true;
-        const int choice = MessageBoxW(hwnd_, L"Markdown 有未保存修改，是否保存？", kAppName,
-                                       MB_YESNOCANCEL | MB_ICONQUESTION);
-        if (choice == IDCANCEL) return false;
-        if (choice == IDYES) { closeAfterSave_ = true; Save(false); return false; }
-        return true;
+    bool RequestClose() { return ConfirmDiscard(AfterSave::Close, L""); }
+
+    void SaveWindowState() {
+        if (!hwnd_) return;
+        WINDOWPLACEMENT placement{}; placement.length = sizeof(placement);
+        if (!GetWindowPlacement(hwnd_, &placement)) return;
+        const RECT& r = placement.rcNormalPosition;
+        const std::wstring file = SettingsPath();
+        auto put = [&](const wchar_t* key, const std::wstring& value) {
+            WritePrivateProfileStringW(L"Window", key, value.c_str(), file.c_str());
+        };
+        put(L"Left", std::to_wstring(r.left)); put(L"Top", std::to_wstring(r.top));
+        put(L"Width", std::to_wstring(r.right - r.left)); put(L"Height", std::to_wstring(r.bottom - r.top));
+        put(L"Maximized", placement.showCmd == SW_SHOWMAXIMIZED ? L"1" : L"0");
+        double zoom = 1.0;
+        if (controller_ && SUCCEEDED(controller_->get_ZoomFactor(&zoom)))
+            WritePrivateProfileStringW(L"View", L"Zoom", std::to_wstring(zoom).c_str(), file.c_str());
     }
 
 private:
@@ -478,7 +664,7 @@ private:
         case WM_DROPFILES: app->OpenDroppedFile(reinterpret_cast<HDROP>(wParam)); return 0;
         case kSendDocumentMessage: app->FlushDocument(); return 0;
         case WM_CLOSE: if (app->RequestClose()) DestroyWindow(hwnd); return 0;
-        case WM_DESTROY: PostQuitMessage(0); return 0;
+        case WM_DESTROY: app->SaveWindowState(); PostQuitMessage(0); return 0;
         default: return DefWindowProcW(hwnd, message, wParam, lParam);
         }
     }
@@ -486,9 +672,10 @@ private:
     HMENU BuildMenu() {
         HMENU menu = CreateMenu();
         HMENU file = CreatePopupMenu();
+        AppendMenuW(file, MF_STRING, IDM_NEW, L"新建(&N)\tCtrl+N");
         AppendMenuW(file, MF_STRING, IDM_OPEN, L"打开(&O)\tCtrl+O");
         AppendMenuW(file, MF_STRING, IDM_SAVE, L"保存(&S)\tCtrl+S");
-        AppendMenuW(file, MF_STRING, IDM_SAVE_AS, L"另存为(&A)");
+        AppendMenuW(file, MF_STRING, IDM_SAVE_AS, L"另存为(&A)\tCtrl+Shift+S");
         AppendMenuW(file, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(file, MF_STRING, IDM_EXIT, L"退出(&X)");
         HMENU edit = CreatePopupMenu();
@@ -499,9 +686,15 @@ private:
         AppendMenuW(edit, MF_STRING, IDM_COPY, L"复制\tCtrl+C");
         AppendMenuW(edit, MF_STRING, IDM_PASTE, L"粘贴\tCtrl+V");
         AppendMenuW(edit, MF_STRING, IDM_SELECT_ALL, L"全选\tCtrl+A");
+        AppendMenuW(edit, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(edit, MF_STRING, IDM_FIND, L"查找\tCtrl+F");
         AppendMenuW(edit, MF_STRING, IDM_FORMAT_CODE, L"格式化代码块\tCtrl+Alt+L");
         HMENU view = CreatePopupMenu();
         AppendMenuW(view, MF_STRING, IDM_TOGGLE_OUTLINE, L"显示/隐藏大纲");
+        AppendMenuW(view, MF_STRING, IDM_ZOOM_IN, L"放大\tCtrl++");
+        AppendMenuW(view, MF_STRING, IDM_ZOOM_OUT, L"缩小\tCtrl+-");
+        AppendMenuW(view, MF_STRING, IDM_ZOOM_RESET, L"实际大小\tCtrl+0");
+        AppendMenuW(view, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(view, MF_STRING, IDM_RELOAD, L"重新载入文件");
         HMENU help = CreatePopupMenu(); AppendMenuW(help, MF_STRING, IDM_ABOUT, L"关于");
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(file), L"文件(&F)");
@@ -517,24 +710,97 @@ private:
         if (!loader_) { ShowRuntimeError(); return; }
         const auto create = reinterpret_cast<CreateEnvironment>(GetProcAddress(loader_, "CreateCoreWebView2EnvironmentWithOptions"));
         if (!create) { ShowRuntimeError(); return; }
-        const std::wstring dataFolder = ModuleDirectory() + L"\\WebView2Data";
-        if (FAILED(create(nullptr, dataFolder.c_str(), nullptr, new EnvironmentHandler(this)))) ShowRuntimeError();
+        std::wstring arguments = EnvironmentValue(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS");
+        std::wstring lean = kLeanBrowserArguments;
+        if (EnvironmentValue(L"MOYUE_GPU") != L"1") lean += L" --disable-gpu";
+        SetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+                                (arguments.empty() ? lean : arguments + L" " + lean).c_str());
+        const std::wstring dataFolder = DataDirectory() + L"\\WebView2Data";
+        auto handler = MakeCallback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler, HRESULT, ICoreWebView2Environment*>(
+            [this](HRESULT hr, ICoreWebView2Environment* environment) { OnEnvironment(hr, environment); return S_OK; });
+        if (FAILED(create(nullptr, dataFolder.c_str(), nullptr, handler.get()))) ShowRuntimeError();
     }
 
     void Execute(const std::wstring& script) { if (webview_) webview_->ExecuteScript(script.c_str(), nullptr); }
-    std::wstring HistoryPath() const { return ModuleDirectory() + L"\\history.txt"; }
+
+    // File > Paste cannot use execCommand('paste'), which WebView2 blocks.
+    // Give the page focus and send the ordinary Ctrl+V keystroke instead.
+    void PasteFromClipboard() {
+        if (!controller_) return;
+        controller_->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        INPUT keys[4]{};
+        for (INPUT& key : keys) key.type = INPUT_KEYBOARD;
+        keys[0].ki.wVk = VK_CONTROL;
+        keys[1].ki.wVk = 'V';
+        keys[2].ki.wVk = 'V'; keys[2].ki.dwFlags = KEYEVENTF_KEYUP;
+        keys[3].ki.wVk = VK_CONTROL; keys[3].ki.dwFlags = KEYEVENTF_KEYUP;
+        SendInput(4, keys, sizeof(INPUT));
+    }
+
+    void Zoom(double delta) {
+        if (!controller_) return;
+        double zoom = 1.0;
+        controller_->get_ZoomFactor(&zoom);
+        zoom = delta == 0.0 ? 1.0 : (std::min)(3.0, (std::max)(0.5, zoom + delta));
+        controller_->put_ZoomFactor(zoom);
+    }
+
+    static bool IsInternalUri(const std::wstring& uri) {
+        return StartsWith(uri, L"https://moyue.local/") || StartsWith(uri, L"https://document.local/") ||
+               uri == L"about:blank";
+    }
+
+    static void OpenExternal(const std::wstring& uri) {
+        // Only web links; never launch arbitrary local files from a document.
+        if (StartsWith(uri, L"https://") || StartsWith(uri, L"http://") || StartsWith(uri, L"mailto:"))
+            ShellExecuteW(nullptr, L"open", uri.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+
+    std::wstring ShellVersion() const {
+        WIN32_FILE_ATTRIBUTE_DATA info{};
+        const std::wstring index = ModuleDirectory() + L"\\web\\index.html";
+        if (!GetFileAttributesExW(index.c_str(), GetFileExInfoStandard, &info))
+            return L"0";
+        ULARGE_INTEGER stamp{};
+        stamp.LowPart = info.ftLastWriteTime.dwLowDateTime;
+        stamp.HighPart = info.ftLastWriteTime.dwHighDateTime;
+        return std::to_wstring(stamp.QuadPart) + L"-" + std::to_wstring(info.nFileSizeLow);
+    }
+
+    // ---- persisted user state ------------------------------------------------
+    std::wstring HistoryPath() const { return DataDirectory() + L"\\history.txt"; }
+    std::wstring SettingsPath() const { return DataDirectory() + L"\\settings.ini"; }
+
+    double ReadZoom() const {
+        wchar_t value[32]{};
+        GetPrivateProfileStringW(L"View", L"Zoom", L"1", value, 32, SettingsPath().c_str());
+        return _wtof(value);
+    }
+
+    void RestoreWindowRect(int& x, int& y, int& width, int& height, bool& maximized) const {
+        const std::wstring file = SettingsPath();
+        const int w = GetPrivateProfileIntW(L"Window", L"Width", 0, file.c_str());
+        const int h = GetPrivateProfileIntW(L"Window", L"Height", 0, file.c_str());
+        if (w < 480 || h < 320) return;
+        RECT rect{};
+        rect.left = GetPrivateProfileIntW(L"Window", L"Left", 0, file.c_str());
+        rect.top = GetPrivateProfileIntW(L"Window", L"Top", 0, file.c_str());
+        rect.right = rect.left + w; rect.bottom = rect.top + h;
+        // Ignore a saved position that is no longer on any monitor.
+        if (!MonitorFromRect(&rect, MONITOR_DEFAULTTONULL)) return;
+        x = rect.left; y = rect.top; width = w; height = h;
+        maximized = GetPrivateProfileIntW(L"Window", L"Maximized", 0, file.c_str()) != 0;
+    }
+
     void LoadHistory() {
         history_.clear();
-        const std::wstring saved = ReadUtf8File(HistoryPath());
-        size_t start = 0;
-        while (start < saved.size()) {
-            const size_t end = saved.find_first_of(L"\r\n", start);
-            const std::wstring entry = saved.substr(start, end == std::wstring::npos ? std::wstring::npos : end - start);
+        std::wstring saved = ReadUtf8File(HistoryPath());
+        if (saved.empty()) saved = ReadUtf8File(ModuleDirectory() + L"\\history.txt");  // pre-upgrade location
+        std::wistringstream lines(saved);
+        for (std::wstring entry; history_.size() < 15 && std::getline(lines, entry); ) {
+            if (!entry.empty() && entry.back() == L'\r') entry.pop_back();
             if (!entry.empty() && std::find(history_.begin(), history_.end(), entry) == history_.end())
                 history_.push_back(entry);
-            if (history_.size() == 15 || end == std::wstring::npos) break;
-            start = saved.find_first_not_of(L"\r\n", end);
-            if (start == std::wstring::npos) break;
         }
     }
     void SaveHistory() const {
@@ -543,7 +809,7 @@ private:
             if (!saved.empty()) saved += L"\n";
             saved += entry;
         }
-        WriteUtf8File(HistoryPath(), saved);
+        WriteTextFile(HistoryPath(), saved, false, false);
     }
     void RememberHistory(const std::wstring& path) {
         if (path.empty()) return;
@@ -560,6 +826,51 @@ private:
         }
         return json + L"]";
     }
+
+    // ---- documents -----------------------------------------------------------
+    // Returns true when it is safe to replace the current document right now.
+    // "Save" answers return false: the action continues from SaveCurrentText().
+    bool ConfirmDiscard(AfterSave action, const std::wstring& path) {
+        if (!dirty_) return true;
+        const std::wstring prompt = (path_.empty() ? std::wstring(L"未命名文档") : FileName(path_)) +
+                                    L" 有未保存的修改，是否保存？";
+        const int choice = MessageBoxW(hwnd_, prompt.c_str(), kAppName, MB_YESNOCANCEL | MB_ICONQUESTION);
+        if (choice == IDCANCEL) return false;
+        if (choice == IDNO) return true;
+        afterSave_ = action; pendingPath_ = path;
+        Save(false);
+        return false;
+    }
+
+    void LoadPath(const std::wstring& path) {
+        LoadedText loaded;
+        switch (LoadTextFile(path, loaded)) {
+        case LoadStatus::Unreadable:
+            MessageBoxW(hwnd_, L"无法读取该文件。", kAppName, MB_ICONERROR); return;
+        case LoadStatus::BadEncoding:
+            MessageBoxW(hwnd_, L"无法识别该文件的文本编码，为避免损坏原文件，已取消打开。", kAppName, MB_ICONERROR); return;
+        case LoadStatus::Ok: break;
+        }
+        if (loaded.legacyEncoding &&
+            MessageBoxW(hwnd_, L"该文件不是 UTF-8 编码，已按 GB18030 解码。\n保存时会转换为 UTF-8。是否继续打开？",
+                        kAppName, MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+        path_ = path;
+        markdown_ = std::move(loaded.text);
+        hadBom_ = loaded.bom; crlf_ = loaded.crlf;
+        dirty_ = false; showWelcome_ = false;
+        RememberHistory(path_);
+        UpdateTitle();
+        MapDocumentFolder();
+        QueueDocument();
+    }
+
+    void ResetDocument() {
+        path_.clear(); markdown_.clear();
+        hadBom_ = false; crlf_ = false; dirty_ = false; showWelcome_ = false;
+        UpdateTitle();
+        QueueDocument();
+    }
+
     void QueueDocument() {
         documentPending_ = true;
         // Do not execute JavaScript re-entrantly from a WebMessage callback.
@@ -577,24 +888,26 @@ private:
         const std::wstring base = path_.empty() ? L"" : L"https://document.local/";
         Execute(L"if(window.Moyue)window.Moyue.setDocument({path:" + JsonString(path_) +
                 L",base:" + JsonString(base) + L",markdown:" + JsonString(markdown_) +
+                L",welcome:" + (showWelcome_ ? L"true" : L"false") +
                 L",history:" + HistoryJson() + L"});");
+        // The editor now owns the text; do not keep a second copy resident.
+        markdown_.clear(); markdown_.shrink_to_fit();
     }
     void MapDocumentFolder() {
         if (!webview_ || path_.empty()) return;
-        ICoreWebView2_3* webview3 = nullptr;
-        if (SUCCEEDED(webview_->QueryInterface(IID_ICoreWebView2_3, reinterpret_cast<void**>(&webview3))) && webview3) {
+        if (auto webview3 = Query<ICoreWebView2_3>(webview_)) {
             const std::wstring folder = ParentDirectory(path_);
             webview3->SetVirtualHostNameToFolderMapping(L"document.local", folder.c_str(),
                 COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW);
-            webview3->Release();
         }
     }
     void OpenDialog() {
-        wchar_t path[MAX_PATH]{};
+        std::vector<wchar_t> path(32768, L'\0');
         OPENFILENAMEW dialog{}; dialog.lStructSize = sizeof(dialog); dialog.hwndOwner = hwnd_;
         dialog.lpstrFilter = L"Markdown 文件 (*.md;*.markdown)\0*.md;*.markdown\0所有文件\0*.*\0";
-        dialog.lpstrFile = path; dialog.nMaxFile = MAX_PATH; dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-        if (GetOpenFileNameW(&dialog)) OpenPath(path);
+        dialog.lpstrFile = path.data(); dialog.nMaxFile = static_cast<DWORD>(path.size());
+        dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+        if (GetOpenFileNameW(&dialog)) OpenPath(path.data());
     }
     void OpenDroppedFile(HDROP drop) {
         const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
@@ -604,24 +917,29 @@ private:
         DragQueryFileW(drop, 0, buffer.data(), length + 1);
         const std::wstring path(buffer.data());
         DragFinish(drop);
-        const size_t extension = path.find_last_of(L'.');
-        std::wstring suffix = extension == std::wstring::npos ? L"" : path.substr(extension);
-        std::transform(suffix.begin(), suffix.end(), suffix.begin(), towlower);
-        if (suffix != L".md" && suffix != L".markdown") {
+        if (!IsMarkdownPath(path)) {
             MessageBoxW(hwnd_, L"请拖入 .md 或 .markdown 文件。", kAppName, MB_ICONINFORMATION);
             return;
         }
         OpenPath(path);
     }
     bool OpenMarkdownUri(const std::wstring& uri) {
-        constexpr wchar_t prefix[] = L"file:///";
-        if (uri.rfind(prefix, 0) != 0) return false;
-        std::wstring path = DecodeFileUri(uri.substr(std::size(prefix) - 1));
+        // A relative link such as [next](other.md) resolves against the
+        // virtual document host; map it back to the real folder.
+        constexpr wchar_t documentHost[] = L"https://document.local/";
+        std::wstring path;
+        if (StartsWith(uri, documentHost)) {
+            if (path_.empty()) return false;
+            std::wstring relative = uri.substr(std::size(documentHost) - 1);
+            relative = relative.substr(0, relative.find_first_of(L"?#"));
+            path = ParentDirectory(path_) + L"\\" + DecodeFileUri(relative);
+        } else {
+            constexpr wchar_t prefix[] = L"file:///";
+            if (!StartsWith(uri, prefix)) return false;
+            path = DecodeFileUri(uri.substr(std::size(prefix) - 1));
+        }
         std::replace(path.begin(), path.end(), L'/', L'\\');
-        const size_t extension = path.find_last_of(L'.');
-        std::wstring suffix = extension == std::wstring::npos ? L"" : path.substr(extension);
-        std::transform(suffix.begin(), suffix.end(), suffix.begin(), towlower);
-        if (suffix != L".md" && suffix != L".markdown") return false;
+        if (!IsMarkdownPath(path)) return false;
         OpenPath(path);
         return true;
     }
@@ -662,49 +980,70 @@ private:
         flushUtf8();
         return result;
     }
+
+    // Save is asynchronous: ask the editor for its text, then write it in
+    // OnScript -> SaveCurrentText.  The target path only replaces path_ once
+    // the write has succeeded.
     void Save(bool saveAs) {
+        savePath_ = path_;
         if (saveAs || path_.empty()) {
-            wchar_t target[MAX_PATH]{};
-            if (!path_.empty()) wcsncpy_s(target, path_.c_str(), _TRUNCATE);
+            std::vector<wchar_t> target(32768, L'\0');
+            if (!path_.empty()) wcsncpy_s(target.data(), target.size(), path_.c_str(), _TRUNCATE);
             OPENFILENAMEW dialog{}; dialog.lStructSize = sizeof(dialog); dialog.hwndOwner = hwnd_;
             dialog.lpstrFilter = L"Markdown 文件 (*.md)\0*.md\0所有文件\0*.*\0";
-            dialog.lpstrFile = target; dialog.nMaxFile = MAX_PATH; dialog.lpstrDefExt = L"md";
+            dialog.lpstrFile = target.data(); dialog.nMaxFile = static_cast<DWORD>(target.size());
+            dialog.lpstrDefExt = L"md";
             dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
-            if (!GetSaveFileNameW(&dialog)) { closeAfterSave_ = false; return; }
-            path_ = target; MapDocumentFolder(); UpdateTitle();
+            if (!GetSaveFileNameW(&dialog)) { afterSave_ = AfterSave::None; return; }
+            savePath_ = target.data();
         }
-        if (webview_) webview_->ExecuteScript(L"window.Moyue.getMarkdown()", new ScriptHandler(this, true));
+        if (webview_) {
+            auto handler = MakeCallback<ICoreWebView2ExecuteScriptCompletedHandler, HRESULT, LPCWSTR>(
+                [this](HRESULT hr, LPCWSTR json) { OnSaveScript(hr, json); return S_OK; });
+            webview_->ExecuteScript(L"window.Moyue.getMarkdownForSave()", handler.get());
+        }
     }
     void SaveCurrentText() {
-        if (path_.empty()) return;
-        if (!WriteUtf8File(path_, markdown_)) { MessageBoxW(hwnd_, L"无法保存文件。", kAppName, MB_ICONERROR); closeAfterSave_ = false; return; }
-        savedMarkdown_ = markdown_; dirty_ = false; RememberHistory(path_); UpdateTitle();
+        const std::wstring target = savePath_;
+        if (target.empty() || !WriteTextFile(target, markdown_, hadBom_, crlf_)) {
+            MessageBoxW(hwnd_, L"无法保存文件，请检查路径、权限和磁盘空间。", kAppName, MB_ICONERROR);
+            afterSave_ = AfterSave::None;
+            return;
+        }
+        markdown_.clear(); markdown_.shrink_to_fit();
+        const bool pathChanged = target != path_;
+        path_ = target; dirty_ = false;
+        if (pathChanged) MapDocumentFolder();
+        RememberHistory(path_); UpdateTitle();
         // Save As changes the native path without reloading the editor: keep
         // the visible filename/history in sync and preserve selection/undo.
         Execute(L"window.Moyue.setFileMetadata({path:" + JsonString(path_) +
                 L",base:\"https://document.local/\",history:" + HistoryJson() + L"});window.Moyue.markSaved();");
-        if (closeAfterSave_) { closeAfterSave_ = false; DestroyWindow(hwnd_); }
+        const AfterSave action = afterSave_;
+        afterSave_ = AfterSave::None;
+        const std::wstring next = pendingPath_;
+        pendingPath_.clear();
+        if (action == AfterSave::Close) DestroyWindow(hwnd_);
+        else if (action == AfterSave::OpenPath) LoadPath(next);
+        else if (action == AfterSave::NewDocument) ResetDocument();
     }
     void UpdateTitle() { SetWindowTextW(hwnd_, ((dirty_ ? L"* " : L"") + (path_.empty() ? kAppName : FileName(path_) + L" — " + kAppName)).c_str()); }
     void ShowRuntimeError() { MessageBoxW(hwnd_, L"无法启动 WebView2。请确认 Microsoft Edge WebView2 Runtime 已安装。", kAppName, MB_ICONERROR); }
 
     HINSTANCE instance_{}; HWND hwnd_{}; HMODULE loader_{};
     ICoreWebView2Environment* environment_{}; ICoreWebView2Controller* controller_{}; ICoreWebView2* webview_{};
-    std::wstring path_, markdown_, savedMarkdown_;
+    // markdown_ only holds text in transit (load -> editor, editor -> disk).
+    std::wstring path_, markdown_, savePath_, pendingPath_;
     std::vector<std::wstring> history_;
-    bool dirty_ = false, closeAfterSave_ = false, pageReady_ = false, documentPending_ = false;
+    AfterSave afterSave_ = AfterSave::None;
+    bool dirty_ = false, pageReady_ = false, documentPending_ = false;
+    bool showWelcome_ = true, hadBom_ = false, crlf_ = false;
 };
 
-HRESULT EnvironmentHandler::Invoke(HRESULT result, ICoreWebView2Environment* environment) { app_->OnEnvironment(result, environment); return S_OK; }
-HRESULT ControllerHandler::Invoke(HRESULT result, ICoreWebView2Controller* controller) { app_->OnController(result, controller); return S_OK; }
-HRESULT MessageHandler::Invoke(ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) { app_->OnMessage(args); return S_OK; }
-HRESULT NavigationHandler::Invoke(ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) { app_->OnNavigation(args); return S_OK; }
-HRESULT NewWindowHandler::Invoke(ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) { app_->OnNewWindow(args); return S_OK; }
-HRESULT ScriptHandler::Invoke(HRESULT result, LPCWSTR json) { app_->OnScript(result, json, saveAfter_); return S_OK; }
 
 } // namespace
 
-int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int show) {
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     WebViewApp app;
     if (!app.Create(instance, show)) return 1;

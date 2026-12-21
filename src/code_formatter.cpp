@@ -236,14 +236,8 @@ bool FormatSql(const std::wstring& input, std::wstring& output) {
             std::wstring lower = Lower(token);
             if (lineStarts.count(lower) && !output.empty()) NewLine(output, 0);
             else if (pendingSpace && !output.empty() && output.back() != L'\n') output += L' ';
-            output += keywords.count(lower) ? std::wstring(token.size(), L' ') : L"";
-            if (keywords.count(lower)) {
-                std::wstring upper = token;
-                std::transform(upper.begin(), upper.end(), upper.begin(), towupper);
-                output.replace(output.size() - token.size(), token.size(), upper);
-            } else {
-                output += token;
-            }
+            if (keywords.count(lower)) std::transform(token.begin(), token.end(), token.begin(), towupper);
+            output += token;
             pendingSpace = true;
             i = end;
             continue;
