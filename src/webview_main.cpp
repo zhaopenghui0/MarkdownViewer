@@ -408,7 +408,14 @@ public:
 };
 
 // What to do once an asynchronous "save first" request has completed.
-enum class AfterSave { None, Close, OpenPath, NewDocument };
+enum class AfterSave { None, Close, CloseTab, OpenPath, NewDocument };
+
+struct TabState {
+    int id = 0;
+    std::wstring path, text;
+    bool dirty = false, readOnly = false, hadBom = false, crlf = false, showWelcome = false;
+    double scrollTop = 0;
+};
 
 class WebViewApp {
 public:
@@ -423,6 +430,10 @@ public:
     bool Create(HINSTANCE instance, int show) {
         instance_ = instance;
         LoadHistory();
+        theme_ = ReadTheme();
+        tabs_.push_back(TabState{1, L"", L"", false, false, false, false, true, 0});
+        activeTabId_ = 1;
+        nextTabId_ = 2;
         WNDCLASSW windowClass{};
         windowClass.lpfnWndProc = WindowProc;
         windowClass.hInstance = instance;
@@ -445,16 +456,26 @@ public:
         return true;
     }
 
-    // Opening replaces the current document, so unsaved edits must be dealt
-    // with first.  A "save first" answer completes asynchronously.
+    // Opening either switches to the tab already holding this file or opens it in a tab
+    // (reusing an empty clean welcome tab, otherwise adding a new tab).
     void OpenPath(const std::wstring& path) {
-        if (!ConfirmDiscard(AfterSave::OpenPath, path)) return;
-        LoadPath(path);
+        for (const TabState& tab : tabs_) {
+            if (!tab.path.empty() && _wcsicmp(tab.path.c_str(), path.c_str()) == 0) {
+                SwitchToTab(tab.id);
+                return;
+            }
+        }
+        LoadPath(path, false);
     }
 
     void NewDocument() {
-        if (!ConfirmDiscard(AfterSave::NewDocument, L"")) return;
-        ResetDocument();
+        CaptureOutgoingAndRun([this]() {
+            SyncActiveTab();
+            TabState fresh{nextTabId_++, L"", L"", false, false, false, false, false, 0};
+            tabs_.push_back(std::move(fresh));
+            ActivateTab(tabs_.back().id);
+            QueueDocument();
+        });
     }
 
     void OnEnvironment(HRESULT result, ICoreWebView2Environment* environment) {
@@ -527,7 +548,11 @@ public:
         // requested from it when a save needs it, which keeps typing cheap
         // and avoids holding a second copy of the document here.
         if (message == L"dirty") {
-            if (!dirty_) { dirty_ = true; UpdateTitle(); }
+            if (!readOnly_ && !dirty_) { dirty_ = true; SyncActiveTab(); UpdateTitle(); PushTabs(); }
+            return;
+        }
+        if (message == L"exit-readonly") {
+            readOnly_ = false; SyncActiveTab(); PushTabs();
             return;
         }
         if (message == L"load-failed") {
@@ -540,15 +565,28 @@ public:
         constexpr wchar_t command[] = L"command:";
         constexpr wchar_t history[] = L"open-history:";
         if (message.rfind(format, 0) == 0) {
+            if (readOnly_) return;
             markdown_ = message.substr(std::size(format) - 1);
             bool changedCode = false;
             const std::wstring formatted = FormatFencedBlocks(markdown_, changedCode);
             if (changedCode) {
-                dirty_ = true;
+                dirty_ = true; SyncActiveTab();
                 Execute(L"window.Moyue.setMarkdown(" + JsonString(formatted) + L");");
-                UpdateTitle();
+                UpdateTitle(); PushTabs();
             }
             markdown_.clear(); markdown_.shrink_to_fit();
+        } else if (message.rfind(L"theme:", 0) == 0) {
+            theme_ = message.substr(std::size(L"theme:") - 1) == L"dark" ? L"dark" : L"light";
+            WritePrivateProfileStringW(L"View", L"Theme", theme_.c_str(), SettingsPath().c_str());
+        } else if (message.rfind(L"list-dir-root:", 0) == 0) {
+            SendDirListing(message.substr(std::size(L"list-dir-root:") - 1), true);
+        } else if (message.rfind(L"list-dir:", 0) == 0) {
+            const std::wstring dir = message.substr(std::size(L"list-dir:") - 1);
+            SendDirListing(dir.empty() ? (path_.empty() ? L"" : ParentDirectory(path_)) : dir, dir.empty());
+        } else if (message.rfind(L"switch-tab:", 0) == 0) {
+            SwitchToTab(_wtoi(message.substr(std::size(L"switch-tab:") - 1).c_str()));
+        } else if (message.rfind(L"close-tab:", 0) == 0) {
+            CloseTab(_wtoi(message.substr(std::size(L"close-tab:") - 1).c_str()));
         } else if (message.rfind(L"open-link:", 0) == 0) {
             // Ctrl+click on a link in the document.
             const std::wstring uri = message.substr(std::size(L"open-link:") - 1);
@@ -566,6 +604,8 @@ public:
             else if (action == L"save-as") Save(true);
             else if (action == L"open") OpenDialog();
             else if (action == L"new") NewDocument();
+            else if (action == L"next-tab") CycleTab(1);
+            else if (action == L"prev-tab") CycleTab(-1);
             else if (action == L"print") PrintDocument();
             else if (action == L"zoom-in") Zoom(0.1);
             else if (action == L"zoom-out") Zoom(-0.1);
@@ -635,15 +675,51 @@ public:
         case IDM_EXPORT_PDF: ExportPdf(); break;
         case IDM_EXPORT_HTML: ExportHtml(); break;
         case IDM_TOGGLE_OUTLINE: Execute(L"window.Moyue.toggleOutline();"); break;
+        case IDM_TOGGLE_THEME: Execute(L"window.Moyue.toggleTheme();"); break;
         case IDM_ZOOM_IN: Zoom(0.1); break;
         case IDM_ZOOM_OUT: Zoom(-0.1); break;
         case IDM_ZOOM_RESET: Zoom(0.0); break;
-        case IDM_RELOAD: if (!path_.empty()) OpenPath(path_); break;
+        case IDM_RELOAD: if (!path_.empty() && ConfirmDiscard(AfterSave::OpenPath, path_)) LoadPath(path_, true); break;
         case IDM_ABOUT: MessageBoxW(hwnd_, L"墨阅 Markdown\nWebView2 WYSIWYG Markdown 编辑器", kAppName, MB_OK | MB_ICONINFORMATION); break;
         }
     }
 
-    bool RequestClose() { return ConfirmDiscard(AfterSave::Close, L""); }
+    bool RequestClose() {
+        SyncActiveTab();
+        for (;;) {
+            int dirtyIndex = -1;
+            if (dirty_) dirtyIndex = FindTabIndex(activeTabId_);
+            else {
+                for (size_t i = 0; i < tabs_.size(); ++i)
+                    if (tabs_[i].dirty) { dirtyIndex = static_cast<int>(i); break; }
+            }
+            if (dirtyIndex < 0) return true;
+            TabState& tab = tabs_[dirtyIndex];
+            const std::wstring name = tab.path.empty() ? std::wstring(L"未命名文档") : FileName(tab.path);
+            const std::wstring prompt = name + L" 有未保存的修改，是否保存？";
+            const int choice = MessageBoxW(hwnd_, prompt.c_str(), kAppName, MB_YESNOCANCEL | MB_ICONQUESTION);
+            if (choice == IDCANCEL) return false;
+            if (choice == IDNO) {
+                tab.dirty = false;
+                if (tab.id == activeTabId_) dirty_ = false;
+                continue;
+            }
+            if (tab.id == activeTabId_) {
+                afterSave_ = AfterSave::Close;
+                Save(false);
+                return false;
+            }
+            std::wstring target = tab.path;
+            if (target.empty() && !PromptSavePath(target)) return false;
+            if (!WriteTextFile(target, tab.text, tab.hadBom, tab.crlf)) {
+                MessageBoxW(hwnd_, (L"无法保存 " + name + L"。").c_str(), kAppName, MB_ICONERROR);
+                return false;
+            }
+            tab.path = target; tab.dirty = false; tab.text.clear(); tab.text.shrink_to_fit();
+            RememberHistory(target);
+            continue;
+        }
+    }
 
     void SaveWindowState() {
         if (!hwnd_) return;
@@ -660,6 +736,7 @@ public:
         double zoom = 1.0;
         if (controller_ && SUCCEEDED(controller_->get_ZoomFactor(&zoom)))
             WritePrivateProfileStringW(L"View", L"Zoom", std::to_wstring(zoom).c_str(), file.c_str());
+        WritePrivateProfileStringW(L"View", L"Theme", theme_.c_str(), file.c_str());
     }
 
 private:
@@ -707,7 +784,8 @@ private:
         AppendMenuW(edit, MF_STRING, IDM_FIND, L"查找\tCtrl+F");
         AppendMenuW(edit, MF_STRING, IDM_FORMAT_CODE, L"格式化代码块\tCtrl+Alt+L");
         HMENU view = CreatePopupMenu();
-        AppendMenuW(view, MF_STRING, IDM_TOGGLE_OUTLINE, L"显示/隐藏大纲");
+        AppendMenuW(view, MF_STRING, IDM_TOGGLE_OUTLINE, L"显示/隐藏侧栏");
+        AppendMenuW(view, MF_STRING, IDM_TOGGLE_THEME, L"切换深色模式");
         AppendMenuW(view, MF_STRING, IDM_ZOOM_IN, L"放大\tCtrl++");
         AppendMenuW(view, MF_STRING, IDM_ZOOM_OUT, L"缩小\tCtrl+-");
         AppendMenuW(view, MF_STRING, IDM_ZOOM_RESET, L"实际大小\tCtrl+0");
@@ -885,6 +963,12 @@ private:
         return _wtof(value);
     }
 
+    std::wstring ReadTheme() const {
+        wchar_t value[32]{};
+        GetPrivateProfileStringW(L"View", L"Theme", L"light", value, 32, SettingsPath().c_str());
+        return std::wstring(value) == L"dark" ? L"dark" : L"light";
+    }
+
     void RestoreWindowRect(int& x, int& y, int& width, int& height, bool& maximized) const {
         const std::wstring file = SettingsPath();
         const int w = GetPrivateProfileIntW(L"Window", L"Width", 0, file.c_str());
@@ -935,6 +1019,179 @@ private:
         return json + L"]";
     }
 
+    // ---- tabs & directory tree -----------------------------------------------
+    int FindTabIndex(int id) const {
+        for (size_t i = 0; i < tabs_.size(); ++i)
+            if (tabs_[i].id == id) return static_cast<int>(i);
+        return -1;
+    }
+    void SyncActiveTab() {
+        const int idx = FindTabIndex(activeTabId_);
+        if (idx < 0) return;
+        TabState& tab = tabs_[idx];
+        tab.path = path_; tab.dirty = dirty_; tab.readOnly = readOnly_;
+        tab.hadBom = hadBom_; tab.crlf = crlf_; tab.showWelcome = showWelcome_;
+        tab.scrollTop = scrollTop_;
+    }
+    void ActivateTab(int id) {
+        const int idx = FindTabIndex(id);
+        if (idx < 0) return;
+        activeTabId_ = id;
+        const TabState& tab = tabs_[idx];
+        path_ = tab.path; dirty_ = tab.dirty; readOnly_ = tab.readOnly;
+        hadBom_ = tab.hadBom; crlf_ = tab.crlf; showWelcome_ = tab.showWelcome;
+        scrollTop_ = tab.scrollTop;
+        UpdateTitle();
+        if (!path_.empty()) MapDocumentFolder();
+    }
+    std::wstring TabsJson() {
+        SyncActiveTab();
+        std::wstring json = L"[";
+        for (size_t i = 0; i < tabs_.size(); ++i) {
+            if (i) json += L",";
+            const TabState& tab = tabs_[i];
+            const std::wstring title = tab.path.empty() ? std::wstring(L"未命名") : FileName(tab.path);
+            json += L"{\"id\":" + std::to_wstring(tab.id) + L",\"title\":" + JsonString(title) +
+                    L",\"path\":" + JsonString(tab.path) + L",\"dirty\":" + (tab.dirty ? L"true" : L"false") +
+                    L",\"readOnly\":" + (tab.readOnly ? L"true" : L"false") + L"}";
+        }
+        return json + L"]";
+    }
+    void PushTabs() {
+        if (webview_ && pageReady_)
+            Execute(L"if(window.Moyue)window.Moyue.setTabs(" + TabsJson() + L"," + std::to_wstring(activeTabId_) + L");");
+    }
+    void CaptureOutgoingAndRun(std::function<void()> next) {
+        SyncActiveTab();
+        const bool needSnapshot = pageReady_ && webview_ && !showWelcome_ && !readOnly_ && (dirty_ || path_.empty());
+        if (!needSnapshot) { next(); return; }
+        const int outgoingId = activeTabId_;
+        auto handler = MakeCallback<ICoreWebView2ExecuteScriptCompletedHandler, HRESULT, LPCWSTR>(
+            [this, outgoingId, next = std::move(next)](HRESULT hr, LPCWSTR json) {
+                if (SUCCEEDED(hr) && json && json[0] == L'"') {
+                    const std::wstring payload = DecodeJsonString(json);
+                    const size_t colon = payload.find(L':');
+                    const int idx = FindTabIndex(outgoingId);
+                    if (colon != std::wstring::npos && idx >= 0) {
+                        tabs_[idx].scrollTop = _wtof(payload.substr(0, colon).c_str());
+                        tabs_[idx].text = payload.substr(colon + 1);
+                    }
+                }
+                next();
+                return S_OK;
+            });
+        webview_->ExecuteScript(L"window.Moyue.getTabSnapshot()", handler.get());
+    }
+    void OpenTabFromState(int id) {
+        const int idx = FindTabIndex(id);
+        if (idx < 0) return;
+        ActivateTab(id);
+        if (dirty_ || path_.empty()) {
+            markdown_ = tabs_[idx].text;
+            tabs_[idx].text.clear(); tabs_[idx].text.shrink_to_fit();
+            QueueDocument();
+            return;
+        }
+        LoadedText loaded;
+        if (LoadTextFile(path_, loaded) != LoadStatus::Ok) {
+            MessageBoxW(hwnd_, (L"无法重新读取文件：\n" + path_).c_str(), kAppName, MB_ICONERROR);
+            markdown_.clear();
+        } else {
+            markdown_ = std::move(loaded.text);
+            hadBom_ = loaded.bom; crlf_ = loaded.crlf;
+        }
+        QueueDocument();
+    }
+    void SwitchToTab(int id) {
+        if (id == activeTabId_ || FindTabIndex(id) < 0) return;
+        CaptureOutgoingAndRun([this, id]() { OpenTabFromState(id); });
+    }
+    void CycleTab(int delta) {
+        if (tabs_.size() < 2) return;
+        const int idx = FindTabIndex(activeTabId_);
+        const int next = (idx + delta + static_cast<int>(tabs_.size())) % static_cast<int>(tabs_.size());
+        SwitchToTab(tabs_[next].id);
+    }
+    void RemoveTabNow(int id) {
+        const int idx = FindTabIndex(id);
+        if (idx < 0) return;
+        const bool wasActive = (id == activeTabId_);
+        tabs_.erase(tabs_.begin() + idx);
+        if (tabs_.empty()) {
+            tabs_.push_back(TabState{nextTabId_++, L"", L"", false, false, false, false, true, 0});
+            ActivateTab(tabs_.front().id);
+            QueueDocument();
+            return;
+        }
+        if (wasActive) {
+            const int nextIdx = (std::min)(idx, static_cast<int>(tabs_.size()) - 1);
+            OpenTabFromState(tabs_[nextIdx].id);
+        } else {
+            PushTabs();
+        }
+    }
+    void CloseTab(int id) {
+        SyncActiveTab();
+        const int idx = FindTabIndex(id);
+        if (idx < 0) return;
+        TabState& tab = tabs_[idx];
+        if (!tab.dirty) { RemoveTabNow(id); return; }
+        const std::wstring name = tab.path.empty() ? std::wstring(L"未命名文档") : FileName(tab.path);
+        const int choice = MessageBoxW(hwnd_, (name + L" 有未保存的修改，是否保存？").c_str(),
+                                       kAppName, MB_YESNOCANCEL | MB_ICONQUESTION);
+        if (choice == IDCANCEL) return;
+        if (choice == IDNO) { RemoveTabNow(id); return; }
+        if (id == activeTabId_) {
+            closingTabId_ = id;
+            afterSave_ = AfterSave::CloseTab;
+            Save(false);
+            return;
+        }
+        std::wstring target = tab.path;
+        if (target.empty() && !PromptSavePath(target)) return;
+        if (!WriteTextFile(target, tab.text, tab.hadBom, tab.crlf)) {
+            MessageBoxW(hwnd_, L"无法保存文件，请检查路径、权限和磁盘空间。", kAppName, MB_ICONERROR);
+            return;
+        }
+        RemoveTabNow(id);
+    }
+    void SendDirListing(const std::wstring& dir, bool isRoot) {
+        if (!webview_ || dir.empty()) {
+            Execute(L"if(window.Moyue)window.Moyue.setDirListing({path:\"\",root:true,entries:[]});");
+            return;
+        }
+        std::wstring clean = dir;
+        while (clean.size() > 3 && (clean.back() == L'\\' || clean.back() == L'/')) clean.pop_back();
+        const std::wstring pattern = clean + (clean.back() == L'\\' ? L"*" : L"\\*");
+        WIN32_FIND_DATAW data{};
+        HANDLE find = FindFirstFileW(pattern.c_str(), &data);
+        struct Entry { std::wstring name, path; bool isDir; };
+        std::vector<Entry> entries;
+        if (find != INVALID_HANDLE_VALUE) {
+            do {
+                const std::wstring name = data.cFileName;
+                if (name == L"." || name == L"..") continue;
+                if (data.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) continue;
+                const bool isDir = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+                if (!isDir && !IsMarkdownPath(name)) continue;
+                entries.push_back(Entry{name, clean + (clean.back() == L'\\' ? L"" : L"\\") + name, isDir});
+            } while (FindNextFileW(find, &data) && entries.size() < 300);
+            FindClose(find);
+        }
+        std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
+            if (a.isDir != b.isDir) return a.isDir;
+            return _wcsicmp(a.name.c_str(), b.name.c_str()) < 0;
+        });
+        std::wstring json = L"{\"path\":" + JsonString(clean) + L",\"root\":" + (isRoot ? L"true" : L"false") + L",\"entries\":[";
+        for (size_t i = 0; i < entries.size(); ++i) {
+            if (i) json += L",";
+            json += L"{\"name\":" + JsonString(entries[i].name) + L",\"path\":" + JsonString(entries[i].path) +
+                    L",\"isDir\":" + (entries[i].isDir ? L"true" : L"false") + L"}";
+        }
+        json += L"]}";
+        Execute(L"if(window.Moyue)window.Moyue.setDirListing(" + json + L");");
+    }
+
     // ---- documents -----------------------------------------------------------
     // Returns true when it is safe to replace the current document right now.
     // "Save" answers return false: the action continues from SaveCurrentText().
@@ -950,7 +1207,7 @@ private:
         return false;
     }
 
-    void LoadPath(const std::wstring& path) {
+    void LoadPath(const std::wstring& path, bool replaceActive) {
         LoadedText loaded;
         switch (LoadTextFile(path, loaded)) {
         case LoadStatus::Unreadable:
@@ -962,25 +1219,41 @@ private:
         if (loaded.legacyEncoding &&
             MessageBoxW(hwnd_, L"该文件不是 UTF-8 编码，已按 GB18030 解码。\n保存时会转换为 UTF-8。是否继续打开？",
                         kAppName, MB_YESNO | MB_ICONQUESTION) != IDYES) return;
-        // The editor parses the whole document at once; a very large file freezes the window for a while.
-        if (loaded.text.size() > 1000000) {
-            const std::wstring prompt = L"文件较大（约 " + std::to_wstring(loaded.text.size() / 1000000 + 1) +
-                L" MB），载入可能需要数十秒，期间窗口会暂时无响应。是否继续？";
-            if (MessageBoxW(hwnd_, prompt.c_str(), kAppName, MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+        bool openReadOnly = false;
+        // Larger than ~500 KB: offer lightweight read-only preview first so it opens instantaneously.
+        if (loaded.text.size() > 500000) {
+            const double mb = static_cast<double>(loaded.text.size()) / 1000000.0;
+            wchar_t prompt[256]{};
+            swprintf_s(prompt, L"文件较大（约 %.2f MB），建议以只读预览模式打开（秒开、低内存）。\n\n是：只读预览（推荐）\n否：进入编辑模式（可能较慢）\n取消：放弃打开", mb);
+            const int choice = MessageBoxW(hwnd_, prompt, kAppName, MB_YESNOCANCEL | MB_ICONQUESTION);
+            if (choice == IDCANCEL) return;
+            openReadOnly = (choice == IDYES);
         }
-        path_ = path;
-        markdown_ = std::move(loaded.text);
-        hadBom_ = loaded.bom; crlf_ = loaded.crlf;
-        dirty_ = false; showWelcome_ = false;
-        RememberHistory(path_);
-        UpdateTitle();
-        MapDocumentFolder();
-        QueueDocument();
+        auto applyLoaded = [this, path, replaceActive, openReadOnly, bom = loaded.bom, crlf = loaded.crlf, text = std::move(loaded.text)]() mutable {
+            SyncActiveTab();
+            const bool reuseCurrent = replaceActive || (path_.empty() && !dirty_ && showWelcome_);
+            if (!reuseCurrent) {
+                tabs_.push_back(TabState{nextTabId_++, L"", L"", false, false, false, false, false, 0});
+                activeTabId_ = tabs_.back().id;
+            }
+            path_ = path;
+            markdown_ = std::move(text);
+            hadBom_ = bom; crlf_ = crlf;
+            dirty_ = false; readOnly_ = openReadOnly; showWelcome_ = false; scrollTop_ = 0;
+            SyncActiveTab();
+            RememberHistory(path_);
+            UpdateTitle();
+            MapDocumentFolder();
+            QueueDocument();
+        };
+        if (replaceActive || (path_.empty() && !dirty_ && showWelcome_)) applyLoaded();
+        else CaptureOutgoingAndRun(std::move(applyLoaded));
     }
 
     void ResetDocument() {
         path_.clear(); markdown_.clear();
-        hadBom_ = false; crlf_ = false; dirty_ = false; showWelcome_ = false;
+        hadBom_ = false; crlf_ = false; dirty_ = false; readOnly_ = false; showWelcome_ = false; scrollTop_ = 0;
+        SyncActiveTab();
         UpdateTitle();
         QueueDocument();
     }
@@ -1003,6 +1276,12 @@ private:
         Execute(L"if(window.Moyue)window.Moyue.setDocument({path:" + JsonString(path_) +
                 L",base:" + JsonString(base) + L",markdown:" + JsonString(markdown_) +
                 L",welcome:" + (showWelcome_ ? L"true" : L"false") +
+                L",readOnly:" + (readOnly_ ? L"true" : L"false") +
+                L",dirty:" + (dirty_ ? L"true" : L"false") +
+                L",scrollTop:" + std::to_wstring(static_cast<int>(scrollTop_)) +
+                L",theme:" + JsonString(theme_) +
+                L",tabs:" + TabsJson() +
+                L",activeTabId:" + std::to_wstring(activeTabId_) +
                 L",history:" + HistoryJson() + L"});");
         // The editor now owns the text; do not keep a second copy resident.
         markdown_.clear(); markdown_.shrink_to_fit();
@@ -1025,17 +1304,20 @@ private:
     }
     void OpenDroppedFile(HDROP drop) {
         const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
-        if (count != 1) { DragFinish(drop); return; }
-        const UINT length = DragQueryFileW(drop, 0, nullptr, 0);
-        std::vector<wchar_t> buffer(static_cast<size_t>(length) + 1, L'\0');
-        DragQueryFileW(drop, 0, buffer.data(), length + 1);
-        const std::wstring path(buffer.data());
+        std::vector<std::wstring> files;
+        for (UINT index = 0; index < count; ++index) {
+            const UINT length = DragQueryFileW(drop, index, nullptr, 0);
+            std::vector<wchar_t> buffer(static_cast<size_t>(length) + 1, L'\0');
+            DragQueryFileW(drop, index, buffer.data(), length + 1);
+            const std::wstring candidate(buffer.data());
+            if (IsMarkdownPath(candidate)) files.push_back(candidate);
+        }
         DragFinish(drop);
-        if (!IsMarkdownPath(path)) {
+        if (files.empty()) {
             MessageBoxW(hwnd_, L"请拖入 .md 或 .markdown 文件。", kAppName, MB_ICONINFORMATION);
             return;
         }
-        OpenPath(path);
+        for (const std::wstring& file : files) OpenPath(file);
     }
     bool OpenMarkdownUri(const std::wstring& uri) {
         // A relative link such as [next](other.md) resolves against the
@@ -1095,21 +1377,32 @@ private:
         return result;
     }
 
+    bool PromptSavePath(std::wstring& outPath) {
+        std::vector<wchar_t> target(32768, L'\0');
+        if (!outPath.empty()) wcsncpy_s(target.data(), target.size(), outPath.c_str(), _TRUNCATE);
+        OPENFILENAMEW dialog{}; dialog.lStructSize = sizeof(dialog); dialog.hwndOwner = hwnd_;
+        dialog.lpstrFilter = L"Markdown 文件 (*.md)\0*.md\0所有文件\0*.*\0";
+        dialog.lpstrFile = target.data(); dialog.nMaxFile = static_cast<DWORD>(target.size());
+        dialog.lpstrDefExt = L"md";
+        dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+        if (!GetSaveFileNameW(&dialog)) return false;
+        outPath = target.data();
+        return true;
+    }
+
     // Save is asynchronous: ask the editor for its text, then write it in
     // OnScript -> SaveCurrentText.  The target path only replaces path_ once
     // the write has succeeded.
     void Save(bool saveAs) {
+        if (readOnly_) {
+            afterSave_ = AfterSave::None;
+            MessageBoxW(hwnd_, L"当前为只读预览模式，如需修改并保存请先点击“切换为编辑模式”。", kAppName, MB_ICONINFORMATION);
+            return;
+        }
         savePath_ = path_;
-        if (saveAs || path_.empty()) {
-            std::vector<wchar_t> target(32768, L'\0');
-            if (!path_.empty()) wcsncpy_s(target.data(), target.size(), path_.c_str(), _TRUNCATE);
-            OPENFILENAMEW dialog{}; dialog.lStructSize = sizeof(dialog); dialog.hwndOwner = hwnd_;
-            dialog.lpstrFilter = L"Markdown 文件 (*.md)\0*.md\0所有文件\0*.*\0";
-            dialog.lpstrFile = target.data(); dialog.nMaxFile = static_cast<DWORD>(target.size());
-            dialog.lpstrDefExt = L"md";
-            dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
-            if (!GetSaveFileNameW(&dialog)) { afterSave_ = AfterSave::None; return; }
-            savePath_ = target.data();
+        if ((saveAs || path_.empty()) && !PromptSavePath(savePath_)) {
+            afterSave_ = AfterSave::None;
+            return;
         }
         if (webview_) {
             auto handler = MakeCallback<ICoreWebView2ExecuteScriptCompletedHandler, HRESULT, LPCWSTR>(
@@ -1127,18 +1420,22 @@ private:
         markdown_.clear(); markdown_.shrink_to_fit();
         const bool pathChanged = target != path_;
         path_ = target; dirty_ = false;
+        SyncActiveTab();
         if (pathChanged) MapDocumentFolder();
         RememberHistory(path_); UpdateTitle();
         // Save As changes the native path without reloading the editor: keep
         // the visible filename/history in sync and preserve selection/undo.
         Execute(L"window.Moyue.setFileMetadata({path:" + JsonString(path_) +
-                L",base:\"https://document.local/\",history:" + HistoryJson() + L"});window.Moyue.markSaved();");
+                L",base:\"https://document.local/\",history:" + HistoryJson() +
+                L",tabs:" + TabsJson() + L",activeTabId:" + std::to_wstring(activeTabId_) +
+                L"});window.Moyue.markSaved();");
         const AfterSave action = afterSave_;
         afterSave_ = AfterSave::None;
         const std::wstring next = pendingPath_;
         pendingPath_.clear();
-        if (action == AfterSave::Close) DestroyWindow(hwnd_);
-        else if (action == AfterSave::OpenPath) LoadPath(next);
+        if (action == AfterSave::Close) { if (RequestClose()) DestroyWindow(hwnd_); }
+        else if (action == AfterSave::CloseTab) { const int id = closingTabId_; closingTabId_ = -1; RemoveTabNow(id); }
+        else if (action == AfterSave::OpenPath) LoadPath(next, true);
         else if (action == AfterSave::NewDocument) ResetDocument();
     }
     void UpdateTitle() { SetWindowTextW(hwnd_, ((dirty_ ? L"* " : L"") + (path_.empty() ? kAppName : FileName(path_) + L" — " + kAppName)).c_str()); }
@@ -1147,11 +1444,14 @@ private:
     HINSTANCE instance_{}; HWND hwnd_{}; HMODULE loader_{};
     ICoreWebView2Environment* environment_{}; ICoreWebView2Controller* controller_{}; ICoreWebView2* webview_{};
     // markdown_ only holds text in transit (load -> editor, editor -> disk).
-    std::wstring path_, markdown_, savePath_, pendingPath_;
+    std::wstring path_, markdown_, savePath_, pendingPath_, theme_ = L"light";
     std::vector<std::wstring> history_;
+    std::vector<TabState> tabs_;
     AfterSave afterSave_ = AfterSave::None;
+    int activeTabId_ = 1, nextTabId_ = 2, closingTabId_ = -1;
+    double scrollTop_ = 0;
     bool dirty_ = false, pageReady_ = false, documentPending_ = false;
-    bool showWelcome_ = true, hadBom_ = false, crlf_ = false;
+    bool showWelcome_ = true, hadBom_ = false, crlf_ = false, readOnly_ = false;
 };
 
 

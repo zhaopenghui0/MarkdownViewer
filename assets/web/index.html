@@ -6,93 +6,155 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="stylesheet" href="toastui-editor.min.css">
   <style>
-    :root { --ink:#252a34; --muted:#7a8393; --line:#e8e9ed; --side:#fafafa; --blue:#4385c5; }
+    :root {
+      --bg:#fff; --ink:#252a34; --text:#2f3540; --muted:#7a8393; --line:#e8e9ed; --border:#dfe2e5;
+      --side:#fafafa; --surface:#f8f8f8; --hover:#edf3fa; --btn-hover:#f0f3f6; --btn-border:#e2e6eb;
+      --blue:#4385c5; --accent:#2b6fb2; --code-bg:#f3f4f5; --code-ink:#c15b31; --pre-ink:#333;
+      --th-bg:#f6f8fa; --row-alt:#fafbfc; --quote:#5f6672; --raw-bg:#fffaf0; --raw-border:#f1e3c8;
+      --mark-bg:#fff3a3; --mark-ink:inherit; --popup:#fff; --shadow:rgba(24,35,52,.14);
+      --tab-bg:#f4f5f7; --tab-active:#fff; --tab-ink:#535b68; --err-bg:#fff8f5; --err-border:#f3d5c8;
+      --tok-comment:#969896; --tok-kw:#a71d5d; --tok-str:#183691; --tok-num:#0086b3;
+      --tok-fn:#795da3; --tok-tag:#63a35c; --tok-var:#ed6a43; --tok-del:#bd2c00;
+    }
+    :root[data-theme="dark"] {
+      --bg:#1c1f26; --ink:#e4e7ee; --text:#cfd5df; --muted:#8c95a6; --line:#2d323e; --border:#353b48;
+      --side:#171a20; --surface:#232730; --hover:#263244; --btn-hover:#2a2f3b; --btn-border:#3a4150;
+      --blue:#6aa6e3; --accent:#7bb5f0; --code-bg:#2a2f3a; --code-ink:#ef9b73; --pre-ink:#d4d9e3;
+      --th-bg:#252a34; --row-alt:#20242c; --quote:#9ba3b2; --raw-bg:#29241b; --raw-border:#4b3f2b;
+      --mark-bg:#5b4d16; --mark-ink:#f6e8a6; --popup:#232730; --shadow:rgba(0,0,0,.45);
+      --tab-bg:#16191f; --tab-active:#1c1f26; --tab-ink:#a7b0bf; --err-bg:#33211e; --err-border:#5e3730;
+      --tok-comment:#7f8794; --tok-kw:#d194e8; --tok-str:#98c379; --tok-num:#d19a66;
+      --tok-fn:#61afef; --tok-tag:#e06c75; --tok-var:#e5c07b; --tok-del:#f47067;
+      color-scheme:dark;
+    }
     * { box-sizing:border-box; }
-    html,body,#app { width:100%; height:100%; margin:0; overflow:hidden; background:#fff; color:var(--ink); font-family:"Segoe UI","Microsoft YaHei",sans-serif; }
+    html,body,#app { width:100%; height:100%; margin:0; overflow:hidden; background:var(--bg); color:var(--ink); font-family:"Segoe UI","Microsoft YaHei",sans-serif; }
     #app { display:flex; }
-    #sidebar { width:244px; flex:0 0 244px; background:var(--side); border-right:1px solid var(--line); overflow:auto; transition:width .16s ease, flex-basis .16s ease; }
-    #sidebar.collapsed { width:0; flex-basis:0; overflow:hidden; border:0; }
-    #side-title { padding:18px 18px 12px; font-size:12px; font-weight:700; color:var(--muted); letter-spacing:.06em; }
-    #outline { padding:0 8px 18px; }
-    .outline-item { display:block; width:100%; padding:5px 10px; border:0; background:transparent; color:#535b68; text-align:left; cursor:pointer; border-radius:5px; font:14px/1.35 "Segoe UI","Microsoft YaHei",sans-serif; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-    .outline-item:hover,.outline-item.active { background:#edf3fa; color:#2b6fb2; }
+    #sidebar { width:244px; flex:0 0 244px; display:flex; flex-direction:column; background:var(--side); border-right:1px solid var(--line); overflow:hidden; transition:width .16s ease, flex-basis .16s ease; }
+    #sidebar.collapsed { width:0; flex-basis:0; border:0; }
+    #side-tabs { display:flex; gap:2px; padding:8px 8px 6px; border-bottom:1px solid var(--line); flex:0 0 auto; }
+    .side-tab { flex:1; height:28px; border:0; border-radius:6px; background:transparent; color:var(--muted); font:600 12px "Segoe UI","Microsoft YaHei",sans-serif; cursor:pointer; }
+    .side-tab:hover { background:var(--btn-hover); color:var(--ink); }
+    .side-tab.active { background:var(--hover); color:var(--accent); }
+    #outline-pane, #files-pane { flex:1; min-height:0; overflow:auto; }
+    #files-pane { display:none; flex-direction:column; }
+    #sidebar.show-files #outline-pane { display:none; }
+    #sidebar.show-files #files-pane { display:flex; }
+    #outline { padding:8px 8px 18px; }
+    .outline-item { display:block; width:100%; padding:5px 10px; border:0; background:transparent; color:var(--tab-ink); text-align:left; cursor:pointer; border-radius:5px; font:14px/1.35 "Segoe UI","Microsoft YaHei",sans-serif; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .outline-item:hover,.outline-item.active { background:var(--hover); color:var(--accent); }
+    #files-bar { display:flex; align-items:center; gap:4px; padding:6px 8px; border-bottom:1px solid var(--line); flex:0 0 auto; }
+    #files-bar button { width:24px; height:24px; border:0; border-radius:5px; background:transparent; color:var(--muted); cursor:pointer; padding:0; font-size:13px; }
+    #files-bar button:hover { background:var(--btn-hover); color:var(--ink); }
+    #files-root { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; color:var(--muted); }
+    #filetree { flex:1; min-height:0; overflow:auto; padding:6px; }
+    .ft-row { display:flex; align-items:center; gap:5px; width:100%; padding:4px 8px; border:0; border-radius:5px; background:transparent; color:var(--tab-ink); font:13px/1.4 "Segoe UI","Microsoft YaHei",sans-serif; text-align:left; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .ft-row:hover { background:var(--btn-hover); color:var(--ink); }
+    .ft-row.active { background:var(--hover); color:var(--accent); font-weight:600; }
+    .ft-icon { flex:0 0 14px; text-align:center; opacity:.8; font-size:12px; }
+    .ft-name { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+    .ft-empty { padding:12px 10px; color:var(--muted); font-size:12px; }
     #main { position:relative; min-width:0; flex:1; display:flex; flex-direction:column; }
-    #header { position:relative; z-index:10; height:38px; flex:0 0 38px; display:flex; align-items:center; gap:10px; border-bottom:1px solid var(--line); padding:0 12px; background:#fff; }
-    #toggle, #format-toggle, #history-toggle { width:28px; height:28px; border:1px solid transparent; border-radius:6px; background:transparent; color:#56606d; cursor:pointer; display:grid; place-items:center; padding:0; }
-    #toggle:hover, #format-toggle:hover, #history-toggle:hover { background:#f0f3f6; border-color:#e2e6eb; }
-    #toggle svg, #format-toggle svg, #history-toggle svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+    #tabbar { height:32px; flex:0 0 32px; display:flex; align-items:stretch; background:var(--tab-bg); border-bottom:1px solid var(--line); padding:0 6px; gap:4px; }
+    #tabs { display:flex; align-items:flex-end; gap:2px; flex:1; min-width:0; overflow-x:auto; scrollbar-width:none; padding-top:4px; }
+    #tabs::-webkit-scrollbar { display:none; }
+    .tab-item { display:flex; align-items:center; gap:6px; max-width:210px; min-width:72px; height:28px; padding:0 8px 0 11px; border:1px solid transparent; border-bottom:0; border-radius:6px 6px 0 0; background:transparent; color:var(--tab-ink); font:12px "Segoe UI","Microsoft YaHei",sans-serif; cursor:pointer; user-select:none; flex:0 0 auto; }
+    .tab-item:hover { background:var(--btn-hover); color:var(--ink); }
+    .tab-item.active { background:var(--tab-active); border-color:var(--line); color:var(--ink); font-weight:600; margin-bottom:-1px; height:29px; }
+    .tab-title { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .tab-dot { width:6px; height:6px; border-radius:50%; background:var(--blue); flex:0 0 6px; }
+    .tab-close { width:18px; height:18px; border:0; border-radius:4px; background:transparent; color:var(--muted); cursor:pointer; display:grid; place-items:center; padding:0; font-size:14px; line-height:1; flex:0 0 18px; }
+    .tab-close:hover { background:var(--btn-hover); color:var(--ink); }
+    #tab-new { width:26px; height:24px; align-self:center; border:0; border-radius:5px; background:transparent; color:var(--muted); font-size:17px; line-height:1; cursor:pointer; flex:0 0 26px; }
+    #tab-new:hover { background:var(--btn-hover); color:var(--ink); }
+    #header { position:relative; z-index:10; height:38px; flex:0 0 38px; display:flex; align-items:center; gap:10px; border-bottom:1px solid var(--line); padding:0 12px; background:var(--bg); }
+    #toggle, #format-toggle, #history-toggle, #theme-toggle { width:28px; height:28px; border:1px solid transparent; border-radius:6px; background:transparent; color:var(--tab-ink); cursor:pointer; display:grid; place-items:center; padding:0; }
+    #toggle:hover, #format-toggle:hover, #history-toggle:hover, #theme-toggle:hover { background:var(--btn-hover); border-color:var(--btn-border); }
+    #toggle svg, #format-toggle svg, #history-toggle svg, #theme-toggle svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
     #history-toggle { width:auto; grid-auto-flow:column; gap:4px; padding:0 7px; font:13px/1 "Segoe UI","Microsoft YaHei",sans-serif; }
     #toggle .toggle-chevron { transition:transform .16s ease; transform-origin:center; }
     #sidebar.collapsed + #main #toggle .toggle-chevron { transform:rotate(180deg); }
-    #file { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#6c7480; font-size:13px; }
-    #state { margin-left:auto; color:var(--muted); font-size:12px; }
+    #file { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--muted); font-size:13px; }
+    #theme-toggle { margin-left:auto; }
+    #state { color:var(--muted); font-size:12px; white-space:nowrap; }
     #history-wrap { position:relative; z-index:11; }
-    #history-menu { display:none; position:absolute; z-index:20; top:34px; left:0; width:330px; max-height:320px; overflow:auto; padding:6px; border:1px solid #dfe3e8; border-radius:8px; background:#fff; box-shadow:0 10px 25px rgba(24,35,52,.14); }
+    #history-menu { display:none; position:absolute; z-index:20; top:34px; left:0; width:330px; max-height:320px; overflow:auto; padding:6px; border:1px solid var(--border); border-radius:8px; background:var(--popup); box-shadow:0 10px 25px var(--shadow); }
     #history-wrap.open #history-menu { display:block; }
     .history-empty { padding:12px; color:var(--muted); font-size:13px; }
-    .history-item { display:block; width:100%; padding:8px 10px; border:0; border-radius:5px; background:transparent; text-align:left; cursor:pointer; color:#394150; }
-    .history-item:hover { background:#edf3fa; color:#2b6fb2; }
+    .history-item { display:block; width:100%; padding:8px 10px; border:0; border-radius:5px; background:transparent; text-align:left; cursor:pointer; color:var(--text); }
+    .history-item:hover { background:var(--hover); color:var(--accent); }
     .history-name { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; }
-    .history-path { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:3px; color:#89919e; font-size:11px; }
+    .history-path { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:3px; color:var(--muted); font-size:11px; }
+    #editor-wrap { position:relative; min-height:0; flex:1; display:flex; flex-direction:column; }
     #editor { min-height:0; flex:1; }
-    .toastui-editor-defaultUI { border:0; border-radius:0; height:100% !important; font-family:"Segoe UI","Microsoft YaHei",sans-serif; }
-    .toastui-editor-toolbar { border-bottom:1px solid var(--line); background:#fff; padding:7px 12px; }
-    .toastui-editor-toolbar-icons { opacity:.74; }
+    #readonly-view { display:none; flex:1; min-height:0; overflow:auto; background:var(--bg); padding:0 !important; }
+    #app.readonly #editor { display:none; }
+    #app.readonly #readonly-view { display:block; }
+    #readonly-banner { position:sticky; top:0; z-index:5; display:flex; align-items:center; gap:12px; padding:8px 24px; background:var(--raw-bg); border-bottom:1px solid var(--raw-border); color:var(--text); font-size:13px; }
+    #readonly-banner button { margin-left:auto; padding:4px 12px; border:1px solid var(--border); border-radius:5px; background:var(--popup); color:var(--accent); font:12px "Segoe UI","Microsoft YaHei",sans-serif; cursor:pointer; }
+    #readonly-banner button:hover { background:var(--hover); }
+    #readonly-body { padding:34px 60px 88px; }
+    .toastui-editor-defaultUI { border:0; border-radius:0; height:100% !important; font-family:"Segoe UI","Microsoft YaHei",sans-serif; background:var(--bg); }
+    .toastui-editor-toolbar { border-bottom:1px solid var(--line); background:var(--bg); padding:7px 12px; }
+    .toastui-editor-toolbar-icons { opacity:.78; }
+    :root[data-theme="dark"] .toastui-editor-toolbar-icons { filter:invert(.85); }
+    :root[data-theme="dark"] .toastui-editor-popup { background:var(--popup); border-color:var(--border); color:var(--ink); }
+    :root[data-theme="dark"] .toastui-editor-popup input { background:var(--surface); border-color:var(--border); color:var(--ink); }
     /* The formatting ribbon is optional: keep the document focused by default,
        and reveal it explicitly from the compact header button. */
     #app.toolbar-collapsed .toastui-editor-toolbar { display:none; }
-    .toastui-editor-main { background:#fff; }
+    .toastui-editor-main { background:var(--bg); }
     /* WYSIWYG is the only editing surface in this application.  Toast UI's
        vertical preview reserves half of the window even when that preview is
        unused, so force the editable canvas to own the full content width. */
     .toastui-editor-md-preview { display:none !important; }
     .toastui-editor-md-container,
-    .toastui-editor-ww-container { width:100% !important; background:#fff; }
-    .toastui-editor-contents { width:100%; max-width:none; margin:0; padding:42px 60px 88px; font-family:"Microsoft YaHei",sans-serif; font-size:16px; line-height:1.82; color:#2f3540; }
-    .toastui-editor-contents h1,.toastui-editor-contents h2,.toastui-editor-contents h3 { color:#252a34; letter-spacing:-.015em; }
-    .toastui-editor-contents h1 { font-size:2.05em; margin-top:1.2em; }
+    .toastui-editor-ww-container { width:100% !important; background:var(--bg); }
+    .toastui-editor-contents { width:100%; max-width:none; margin:0; padding:42px 60px 88px; font-family:"Microsoft YaHei",sans-serif; font-size:16px; line-height:1.82; color:var(--text); }
+    .toastui-editor-contents p,.toastui-editor-contents li,.toastui-editor-contents td { color:var(--text); }
+    .toastui-editor-contents a { color:var(--accent); }
+    .toastui-editor-contents h1,.toastui-editor-contents h2,.toastui-editor-contents h3,.toastui-editor-contents h4,.toastui-editor-contents h5,.toastui-editor-contents h6 { color:var(--ink); letter-spacing:-.015em; line-height:1.35; margin-bottom:.6em; }
+    .toastui-editor-contents h1 { font-size:2.05em; margin-top:1.2em; border-bottom:1px solid var(--line); padding-bottom:.25em; }
     .toastui-editor-contents h2 { font-size:1.55em; border-bottom:0; margin-top:1.45em; }
     .toastui-editor-contents h3 { font-size:1.22em; margin-top:1.35em; }
     .toastui-editor-contents p { margin:0 0 .84em; }
-    .toastui-editor-contents table { width:100%; margin:1.15em 0; border-color:#e1e4e8; }
-    .toastui-editor-contents th { background:#f6f7f8; font-weight:700; }
-    .toastui-editor-contents td,.toastui-editor-contents th { padding:9px 13px; border-color:#e1e4e8; }
+    .toastui-editor-contents hr { border-color:var(--border); }
+    .toastui-editor-contents table { width:100%; margin:1.15em 0; border-collapse:collapse; border-color:var(--border); }
+    .toastui-editor-contents td,.toastui-editor-contents th { padding:9px 13px; border:1px solid var(--border); }
     /* Code blocks, modelled on Typora's default (GitHub) theme: one light box with a
        hairline border, small radius and compact padding. */
-    .toastui-editor-contents pre { border-radius:4px; background:#f8f8f8; padding:9px 16px 8px; margin:.9em 0 1em; border:1px solid #e7eaed; line-height:1.6; }
+    .toastui-editor-contents pre { border-radius:4px; background:var(--surface); padding:9px 16px 8px; margin:.9em 0 1em; border:1px solid var(--line); line-height:1.6; overflow-x:auto; }
     /* Override the bundled editor font stack on both code containers and
        inline code; Chinese code comments fall back to the document font. */
     .toastui-editor-contents code,.toastui-editor-contents pre { font-family:Consolas,"Microsoft YaHei",monospace; }
     .toastui-editor-contents pre,.toastui-editor-contents pre code { font-size:14px; }
-    .toastui-editor-contents code { border-radius:4px; background:#f3f4f5; padding:2px 5px; color:#c15b31; }
-    .toastui-editor-contents pre code { background:transparent; padding:0; color:#333; }
+    .toastui-editor-contents code { border-radius:4px; background:var(--code-bg); padding:2px 5px; color:var(--code-ink); }
+    .toastui-editor-contents pre code { background:transparent; padding:0; color:var(--pre-ink); }
     /* The language tag stays out of the way until the block is hovered or focused. */
-    .toastui-editor-contents .toastui-editor-ww-code-block:after { top:8px; right:8px; background-color:transparent; color:#6b7480; font-size:12px; font-weight:400; opacity:0; transition:opacity .12s; font-family:"Segoe UI","Microsoft YaHei",sans-serif; }
-    .toastui-editor-contents .toastui-editor-ww-code-block:hover:after,.toastui-editor-contents .toastui-editor-ww-code-block:focus-within:after { opacity:1; background-color:#eceff1; }
+    .toastui-editor-contents .toastui-editor-ww-code-block:after { top:8px; right:8px; background-color:transparent; color:var(--muted); font-size:12px; font-weight:400; opacity:0; transition:opacity .12s; font-family:"Segoe UI","Microsoft YaHei",sans-serif; }
+    .toastui-editor-contents .toastui-editor-ww-code-block:hover:after,.toastui-editor-contents .toastui-editor-ww-code-block:focus-within:after { opacity:1; background-color:var(--btn-hover); }
     .toastui-editor-contents .toastui-editor-ww-code-block:not([data-language]):after,.toastui-editor-contents .toastui-editor-ww-code-block[data-language=""]:after { content:"语言"; }
-    /* Token colours: Typora's GitHub code theme. */
-    .tok-comment,.tok-prolog,.tok-doctype,.tok-cdata { color:#969896; }
-    .tok-keyword,.tok-important,.tok-atrule,.tok-rule,.tok-deleted-sign { color:#a71d5d; }
-    .tok-string,.tok-char,.tok-attr-value,.tok-regex,.tok-template-string { color:#183691; }
-    .tok-number,.tok-boolean,.tok-constant,.tok-symbol,.tok-builtin,.tok-property,.tok-unit { color:#0086b3; }
-    .tok-function,.tok-class-name,.tok-attr-name,.tok-decorator { color:#795da3; }
-    .tok-tag,.tok-selector,.tok-inserted { color:#63a35c; }
-    .tok-variable,.tok-parameter,.tok-interpolation-punctuation { color:#ed6a43; }
-    .tok-deleted { color:#bd2c00; }
+    /* Token colours: Typora's GitHub code theme (dark variants via CSS vars). */
+    .tok-comment,.tok-prolog,.tok-doctype,.tok-cdata { color:var(--tok-comment); }
+    .tok-keyword,.tok-important,.tok-atrule,.tok-rule,.tok-deleted-sign { color:var(--tok-kw); }
+    .tok-string,.tok-char,.tok-attr-value,.tok-regex,.tok-template-string { color:var(--tok-str); }
+    .tok-number,.tok-boolean,.tok-constant,.tok-symbol,.tok-builtin,.tok-property,.tok-unit { color:var(--tok-num); }
+    .tok-function,.tok-class-name,.tok-attr-name,.tok-decorator { color:var(--tok-fn); }
+    .tok-tag,.tok-selector,.tok-inserted { color:var(--tok-tag); }
+    .tok-variable,.tok-parameter,.tok-interpolation-punctuation { color:var(--tok-var); }
+    .tok-deleted { color:var(--tok-del); }
     .tok-bold,.tok-important { font-weight:700; }
     .tok-italic { font-style:italic; }
     /* Document chrome in the spirit of Typora's GitHub theme: a light table header,
        a quiet blockquote, readable list markers, no double rule under h1. */
-    .toastui-editor-contents h1 { border-bottom:1px solid #eaecef; padding-bottom:.25em; }
-    .toastui-editor-contents h1,.toastui-editor-contents h2,.toastui-editor-contents h3,.toastui-editor-contents h4,.toastui-editor-contents h5,.toastui-editor-contents h6 { line-height:1.35; margin-bottom:.6em; }
-    .toastui-editor-contents table th { background-color:#f6f8fa; color:#252a34; font-weight:600; }
-    .toastui-editor-contents table th p { color:#252a34; }
-    .toastui-editor-contents table td,.toastui-editor-contents table th { border-color:#dfe2e5; }
-    .toastui-editor-contents table tbody tr:nth-child(2n) td { background-color:#fafbfc; }
-    .toastui-editor-contents blockquote { border-left-color:#dfe2e5; color:#5f6672; }
-    .toastui-editor-contents blockquote p,.toastui-editor-contents blockquote ul,.toastui-editor-contents blockquote ol { color:#5f6672; }
-    .toastui-editor-contents ul>li:before { background-color:#6b7480; }
-    .toastui-editor-contents ol>li:before { color:#6b7480; }
+    .toastui-editor-contents table th { background-color:var(--th-bg); color:var(--ink); font-weight:600; }
+    .toastui-editor-contents table th p { color:var(--ink); }
+    .toastui-editor-contents table td,.toastui-editor-contents table th { border-color:var(--border); }
+    .toastui-editor-contents table tbody tr:nth-child(2n) td { background-color:var(--row-alt); }
+    .toastui-editor-contents blockquote { border-left:4px solid var(--border); margin:1em 0; padding:0 1em; color:var(--quote); }
+    .toastui-editor-contents blockquote p,.toastui-editor-contents blockquote ul,.toastui-editor-contents blockquote ol { color:var(--quote); }
+    .toastui-editor-contents ul>li:before { background-color:var(--muted); }
+    .toastui-editor-contents ol>li:before { color:var(--muted); }
     /* Inline styling drawn by decorations (see inlineStylePlugin). */
     .md-hide { display:none; }
     .md-math { display:inline-block; vertical-align:middle; user-select:none; }
@@ -102,65 +164,89 @@
     .html-preview img { display:inline-block; margin:0; vertical-align:middle; max-width:100%; }
     .html-preview table { width:auto; }
     .html-preview details { margin:.4em 0; }
-    .md-kbd { background:#f6f8fa; border:1px solid #d0d5db; border-bottom-width:2px; border-radius:4px; padding:0 .4em; font:.85em Consolas,"Microsoft YaHei",monospace; }
+    .md-kbd { background:var(--th-bg); border:1px solid var(--border); border-bottom-width:2px; border-radius:4px; padding:0 .4em; font:.85em Consolas,"Microsoft YaHei",monospace; color:var(--ink); }
     .md-sub { vertical-align:sub; font-size:.8em; }
     .md-sup,.md-footnote { vertical-align:super; font-size:.75em; }
-    .md-footnote { color:#2b6fb2; }
+    .md-footnote { color:var(--accent); cursor:pointer; }
+    .md-footnote:hover { text-decoration:underline; }
+    .md-note-back { display:inline-block; margin:-.5em 0 .8em; padding:1px 7px; border:1px solid var(--border); border-radius:4px; background:var(--surface); color:var(--accent); font:12px "Segoe UI","Microsoft YaHei",sans-serif; cursor:pointer; }
+    .md-note-back:hover { background:var(--hover); }
+    .md-flash { animation:mdFlash 1.2s ease; }
+    @keyframes mdFlash { 0%,40% { background:var(--mark-bg); } 100% { background:transparent; } }
     .md-underline { text-decoration:underline; }
     .md-del { text-decoration:line-through; }
     .md-small { font-size:.85em; }
-    .md-codeish { font-family:Consolas,"Microsoft YaHei",monospace; background:#f3f4f5; padding:0 .3em; border-radius:3px; }
-    .md-toc { margin:.6em 0 1.2em; padding:10px 16px; background:#f8f8f8; border:1px solid #e7eaed; border-radius:4px; user-select:none; }
-    .md-toc-item { cursor:pointer; color:#2b6fb2; line-height:1.9; }
+    .md-codeish { font-family:Consolas,"Microsoft YaHei",monospace; background:var(--code-bg); padding:0 .3em; border-radius:3px; }
+    .md-toc { margin:.6em 0 1.2em; padding:10px 16px; background:var(--surface); border:1px solid var(--line); border-radius:4px; user-select:none; }
+    .md-toc-item { cursor:pointer; color:var(--accent); line-height:1.9; }
     .md-toc-item:hover { text-decoration:underline; }
     .md-toc-source { display:none; }
-    .toastui-editor-contents img.img-broken { display:inline-block; min-width:140px; min-height:48px; padding:10px 14px; border:1px dashed #c9cfd6; border-radius:6px; background:#fafbfc; color:#7a8393; font-size:13px; }
+    .toastui-editor-contents img.img-broken { display:inline-block; min-width:140px; min-height:48px; padding:10px 14px; border:1px dashed var(--border); border-radius:6px; background:var(--row-alt); color:var(--muted); font-size:13px; }
     .md-strong { font-weight:700; }
     .md-em { font-style:italic; }
-    .md-highlight { background:#fff3a3; border-radius:2px; }
+    .md-highlight { background:var(--mark-bg); color:var(--mark-ink); border-radius:2px; }
     .toastui-editor-contents code:has(> .md-island) { background:none; padding:0; border-radius:0; color:inherit; font:inherit; }
     /* Raw islands: source the editor cannot render, kept verbatim (see protect.js). */
-    .toastui-editor-contents [data-language^="raw-"] pre, .toastui-editor-contents pre[data-language^="raw-"] { background:#fffaf0; border-color:#f1e3c8; }
+    .toastui-editor-contents [data-language^="raw-"] pre, .toastui-editor-contents pre[data-language^="raw-"] { background:var(--raw-bg); border-color:var(--raw-border); }
     .toastui-editor-contents img { display:block; max-width:100%; height:auto; margin:1em auto; }
-    .mermaid-preview { margin:-.35em 0 1.2em; padding:14px 16px; overflow:auto; text-align:center; border:1px solid #eceef1; border-radius:10px; background:#fff; user-select:none; }
+    .mermaid-preview { margin:-.35em 0 1.2em; padding:14px 16px; overflow:auto; text-align:center; border:1px solid var(--line); border-radius:10px; background:var(--bg); user-select:none; }
     .mermaid-preview svg { max-width:100%; height:auto; }
     .mermaid-preview.pending { color:var(--muted); font-size:13px; }
-    .mermaid-preview.error { color:#c15b31; font-size:13px; text-align:left; white-space:pre-wrap; background:#fff8f5; border-color:#f3d5c8; }
-    #welcome { display:none; position:absolute; z-index:1000; left:0; right:0; top:38px; bottom:0; background:#fff; align-items:center; justify-content:center; }
+    .mermaid-preview.error { color:var(--code-ink); font-size:13px; text-align:left; white-space:pre-wrap; background:var(--err-bg); border-color:var(--err-border); }
+    #welcome { display:none; position:absolute; z-index:1000; inset:0; background:var(--bg); align-items:center; justify-content:center; }
     #welcome.show { display:flex; }
     .welcome-card { width:min(460px,86%); text-align:center; }
-    .welcome-card h1 { margin:0 0 6px; font-size:26px; color:#252a34; }
+    .welcome-card h1 { margin:0 0 6px; font-size:26px; color:var(--ink); }
     .welcome-card p { margin:0 0 22px; color:var(--muted); font-size:14px; }
     .welcome-actions { display:flex; gap:10px; justify-content:center; margin-bottom:26px; }
-    .welcome-actions button { padding:8px 20px; border:1px solid #d5dbe3; border-radius:7px; background:#fff; color:#2b6fb2; font:14px "Segoe UI","Microsoft YaHei",sans-serif; cursor:pointer; }
-    .welcome-actions button:hover { background:#edf3fa; }
+    .welcome-actions button { padding:8px 20px; border:1px solid var(--border); border-radius:7px; background:var(--popup); color:var(--accent); font:14px "Segoe UI","Microsoft YaHei",sans-serif; cursor:pointer; }
+    .welcome-actions button:hover { background:var(--hover); }
     #welcome-recent { text-align:left; margin-bottom:18px; }
     #welcome-recent .recent-title { font-size:12px; font-weight:700; color:var(--muted); margin:0 0 6px 10px; letter-spacing:.06em; }
     #welcome-recent .history-item { padding:6px 10px; }
     .welcome-card .welcome-tip { font-size:12px; margin:0; }
-    #findbar { display:none; position:absolute; z-index:1000; top:46px; right:22px; align-items:center; gap:4px; padding:5px 6px; border:1px solid #dfe3e8; border-radius:8px; background:#fff; box-shadow:0 6px 18px rgba(24,35,52,.14); }
+    #findbar { display:none; position:absolute; z-index:1000; top:8px; right:22px; align-items:center; gap:4px; padding:5px 6px; border:1px solid var(--border); border-radius:8px; background:var(--popup); box-shadow:0 6px 18px var(--shadow); }
     #findbar.show { display:flex; }
-    #find-input { width:190px; padding:4px 8px; border:1px solid #d5dbe3; border-radius:5px; font:13px "Segoe UI","Microsoft YaHei",sans-serif; outline:none; }
+    #find-input { width:190px; padding:4px 8px; border:1px solid var(--border); border-radius:5px; background:var(--bg); color:var(--ink); font:13px "Segoe UI","Microsoft YaHei",sans-serif; outline:none; }
     #find-input:focus { border-color:var(--blue); }
-    #find-status { min-width:42px; color:#c15b31; font-size:12px; }
-    #findbar button { width:26px; height:26px; border:0; border-radius:5px; background:transparent; color:#56606d; font-size:15px; cursor:pointer; }
-    #findbar button:hover { background:#f0f3f6; }
-    ::highlight(find-all) { background-color:#ffe58f; color:inherit; }
+    #find-status { min-width:42px; color:var(--code-ink); font-size:12px; }
+    #findbar button { width:26px; height:26px; border:0; border-radius:5px; background:transparent; color:var(--tab-ink); font-size:15px; cursor:pointer; }
+    #findbar button:hover { background:var(--btn-hover); }
+    ::highlight(find-all) { background-color:#ffe58f; color:#252a34; }
     ::highlight(find-current) { background-color:#ff9f43; color:#fff; }
     @media print {
-      #sidebar,#header,#findbar,#welcome,.toastui-editor-toolbar,.toastui-editor-md-container { display:none !important; }
-      html,body,#app,#main,#editor,.toastui-editor-defaultUI,.toastui-editor-main,.toastui-editor-main-container,.toastui-editor-ww-container,.toastui-editor-ww-container>*,.toastui-editor-contents { display:block !important; height:auto !important; max-height:none !important; overflow:visible !important; position:static !important; }
-      .toastui-editor-contents { padding:0 !important; }
+      :root,:root[data-theme="dark"] {
+        --bg:#fff; --ink:#252a34; --text:#2f3540; --muted:#7a8393; --line:#e8e9ed; --border:#dfe2e5;
+        --surface:#f8f8f8; --code-bg:#f3f4f5; --code-ink:#c15b31; --pre-ink:#333; --th-bg:#f6f8fa; --row-alt:#fafbfc;
+        --quote:#5f6672; --mark-bg:#fff3a3; --mark-ink:inherit; --accent:#2b6fb2; color-scheme:light;
+      }
+      #sidebar,#tabbar,#header,#readonly-banner,#findbar,#welcome,.toastui-editor-toolbar,.toastui-editor-md-container,.md-note-back { display:none !important; }
+      html,body,#app,#main,#editor-wrap,#editor,#readonly-view,#readonly-body,.toastui-editor-defaultUI,.toastui-editor-main,.toastui-editor-main-container,.toastui-editor-ww-container,.toastui-editor-ww-container>*,.toastui-editor-contents { display:block !important; height:auto !important; max-height:none !important; overflow:visible !important; position:static !important; }
+      #app.readonly #editor { display:none !important; }
+      .toastui-editor-contents,#readonly-body { padding:0 !important; }
       .md-hide,.md-toc-source { display:none !important; }
       pre,table,img,.mermaid-preview,.html-preview,blockquote { break-inside:avoid; }
     }
-    @media (max-width:760px) { #sidebar { width:190px; flex-basis:190px; } .toastui-editor-contents { width:100%; padding:28px 24px 60px; } }
+    @media (max-width:760px) { #sidebar { width:190px; flex-basis:190px; } .toastui-editor-contents,#readonly-body { width:100%; padding:28px 24px 60px; } }
   </style>
 </head>
 <body>
   <div id="app" class="toolbar-collapsed">
-    <aside id="sidebar"><div id="side-title">文档大纲</div><nav id="outline"></nav></aside>
-    <main id="main"><div id="header"><button id="toggle" title="收起大纲" aria-label="收起大纲"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="toggle-chevron" d="m14.5 5.5-6.5 6.5 6.5 6.5"/></svg></button><button id="format-toggle" title="展开格式工具" aria-label="展开格式工具"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8h14M5 12h14M5 16h14"/></svg></button><div id="history-wrap"><button id="history-toggle" title="历史文件" aria-label="历史文件"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 5v4h4M12 8v4l3 2"/></svg><span>历史</span></button><div id="history-menu" role="menu"></div></div><span id="file">未打开文件</span><span id="state">就绪</span></div><div id="editor"></div><div id="welcome"><div class="welcome-card"><h1>墨阅 Markdown</h1><p>轻量的本地 Markdown 编辑器</p><div class="welcome-actions"><button id="welcome-new" type="button">新建文档</button><button id="welcome-open" type="button">打开文件…</button></div><div id="welcome-recent"></div><p class="welcome-tip">Ctrl+N 新建 · Ctrl+O 打开 · Ctrl+S 保存 · Ctrl+F 查找<br>也可以把 .md 文件拖进窗口</p></div></div><div id="findbar"><input id="find-input" type="text" placeholder="查找" spellcheck="false"><span id="find-status"></span><button id="find-prev" type="button" title="上一个 (Shift+Enter)">↑</button><button id="find-next" type="button" title="下一个 (Enter)">↓</button><button id="find-close" type="button" title="关闭 (Esc)">×</button></div></main>
+    <aside id="sidebar">
+      <div id="side-tabs"><button id="tab-outline" class="side-tab active" type="button">大纲</button><button id="tab-files" class="side-tab" type="button">文件</button></div>
+      <div id="outline-pane"><nav id="outline"></nav></div>
+      <div id="files-pane"><div id="files-bar"><button id="files-up" type="button" title="上级目录" aria-label="上级目录">↑</button><span id="files-root"></span><button id="files-refresh" type="button" title="刷新目录" aria-label="刷新目录">↻</button></div><div id="filetree"></div></div>
+    </aside>
+    <main id="main">
+      <div id="tabbar" role="tablist"><div id="tabs"></div><button id="tab-new" type="button" title="新建标签页 (Ctrl+N)" aria-label="新建标签页">+</button></div>
+      <div id="header"><button id="toggle" title="收起大纲" aria-label="收起大纲"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="toggle-chevron" d="m14.5 5.5-6.5 6.5 6.5 6.5"/></svg></button><button id="format-toggle" title="展开格式工具" aria-label="展开格式工具"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8h14M5 12h14M5 16h14"/></svg></button><div id="history-wrap"><button id="history-toggle" title="历史文件" aria-label="历史文件"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 5v4h4M12 8v4l3 2"/></svg><span>历史</span></button><div id="history-menu" role="menu"></div></div><span id="file">未打开文件</span><button id="theme-toggle" type="button" title="切换深色模式" aria-label="切换深色模式"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="theme-icon" d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg></button><span id="state">就绪</span></div>
+      <div id="editor-wrap">
+        <div id="editor"></div>
+        <div id="readonly-view" class="toastui-editor-contents"><div id="readonly-banner"><span>只读预览模式（大文件快速打开）</span><button id="readonly-edit" type="button">切换为编辑模式</button></div><div id="readonly-body"></div></div>
+        <div id="welcome"><div class="welcome-card"><h1>墨阅 Markdown</h1><p>轻量的本地 Markdown 编辑器</p><div class="welcome-actions"><button id="welcome-new" type="button">新建文档</button><button id="welcome-open" type="button">打开文件…</button></div><div id="welcome-recent"></div><p class="welcome-tip">Ctrl+N 新建 · Ctrl+O 打开 · Ctrl+S 保存 · Ctrl+F 查找<br>也可以把 .md 文件拖进窗口</p></div></div>
+        <div id="findbar"><input id="find-input" type="text" placeholder="查找" spellcheck="false"><span id="find-status"></span><button id="find-prev" type="button" title="上一个 (Shift+Enter)">↑</button><button id="find-next" type="button" title="下一个 (Enter)">↓</button><button id="find-close" type="button" title="关闭 (Esc)">×</button></div>
+      </div>
+    </main>
   </div>
   <script src="toastui-editor-all.min.js"></script>
   <script src="prism-bundle.js"></script>
@@ -171,13 +257,13 @@
     let documentBase = '', changing = false, timer = 0;
     // Mermaid is large (2.6 MB), so it is loaded the first time a ```mermaid block
     // is shown.  Documents without diagrams never pay for it.
-    let mermaidPromise=null, mermaidSeq=0; const mermaidCache=new Map();
+    let currentTheme='light', mermaidPromise=null, mermaidApi=null, mermaidSeq=0; const mermaidCache=new Map();
     function loadMermaid() {
       if(!mermaidPromise) mermaidPromise=new Promise((resolve,reject)=>{
         const script=document.createElement('script'); script.src='mermaid.min.js';
         script.onload=()=>{ const api=window.mermaid && (window.mermaid.initialize ? window.mermaid : window.mermaid.default);
           if(!api) { mermaidPromise=null; reject(new Error('mermaid 初始化失败')); return; }
-          api.initialize({startOnLoad:false,securityLevel:'strict',theme:'default',fontFamily:'"Microsoft YaHei","Segoe UI",sans-serif'}); resolve(api); };
+          mermaidApi=api; api.initialize({startOnLoad:false,securityLevel:'strict',theme:currentTheme==='dark'?'dark':'default',fontFamily:'"Microsoft YaHei","Segoe UI",sans-serif'}); resolve(api); };
         script.onerror=()=>{ mermaidPromise=null; reject(new Error('无法加载 mermaid.min.js')); };
         document.head.appendChild(script);
       });
@@ -253,6 +339,47 @@
       const body=new DOMParser().parseFromString(source,'text/html').body;
       sanitizeInto(body); box.append(...body.childNodes); return box;
     }
+    const normalizeNoteId=id=>String(id||'').trim().replace(/\s+/g,' ').toLowerCase();
+    function flashElement(element) {
+      if(!element) return;
+      element.classList.remove('md-flash'); void element.offsetWidth; element.classList.add('md-flash');
+      setTimeout(()=>element.classList.remove('md-flash'),1250);
+    }
+    function scrollTargetIntoView(element) {
+      const area=element && scrollParent(element);
+      if(!area) { if(element) element.scrollIntoView({block:'center'}); return; }
+      const top=Math.max(0,element.getBoundingClientRect().top-area.getBoundingClientRect().top+area.scrollTop-48);
+      area.scrollTop=top; flashElement(element);
+    }
+    function jumpToFootnote(id,back) {
+      const wanted=normalizeNoteId(id); if(!wanted) return false;
+      const root=readOnlyMode ? byId('readonly-body') : document.querySelector('.toastui-editor-ww-container .ProseMirror');
+      if(!root) return false;
+      if(back) {
+        const ref=[...root.querySelectorAll('.md-footnote')].find(el=>normalizeNoteId((el.getAttribute('data-footnote')||el.textContent).replace(/^\[\^|\]$/g,''))===wanted);
+        if(ref) { scrollTargetIntoView(ref); return true; }
+        return false;
+      }
+      if(readOnlyMode) {
+        const def=[...root.querySelectorAll('[data-fn-def]')].find(el=>normalizeNoteId(el.getAttribute('data-fn-def'))===wanted);
+        if(def) { scrollTargetIntoView(def); return true; }
+        return false;
+      }
+      const def=[...root.querySelectorAll('[data-language="raw-note"]')].find(el=>{
+        const m=/^\s*\[\^([^\]\n]+)\]:/.exec(el.textContent||'');
+        return m && normalizeNoteId(m[1])===wanted;
+      });
+      if(def) { scrollTargetIntoView(def); return true; }
+      return false;
+    }
+    function noteReturnWidget(source) {
+      const match=/^\s*\[\^([^\]\n]+)\]:/.exec(source);
+      if(!match) return document.createTextNode('');
+      const button=document.createElement('button'); button.type='button'; button.className='md-note-back'; button.contentEditable='false';
+      button.textContent='↩ 返回引用'; button.dataset.footnote=match[1];
+      button.onmousedown=event=>{ event.preventDefault(); event.stopPropagation(); jumpToFootnote(match[1],true); };
+      return button;
+    }
     const EMOJI=Object.fromEntries(('smile \ud83d\ude04|smiley \ud83d\ude03|grin \ud83d\ude01|laughing \ud83d\ude06|joy \ud83d\ude02|wink \ud83d\ude09|blush \ud83d\ude0a|heart_eyes \ud83d\ude0d|sunglasses \ud83d\ude0e|thinking \ud83e\udd14|sob \ud83d\ude2d|cry \ud83d\ude22|angry \ud83d\ude20|+1 \ud83d\udc4d|thumbsup \ud83d\udc4d|-1 \ud83d\udc4e|thumbsdown \ud83d\udc4e|clap \ud83d\udc4f|pray \ud83d\ude4f|ok_hand \ud83d\udc4c|muscle \ud83d\udcaa|wave \ud83d\udc4b|eyes \ud83d\udc40|tada \ud83c\udf89|rocket \ud83d\ude80|fire \ud83d\udd25|star \u2b50|sparkles \u2728|zap \u26a1|boom \ud83d\udca5|heart \u2764\ufe0f|broken_heart \ud83d\udc94|warning \u26a0\ufe0f|x \u274c|white_check_mark \u2705|heavy_check_mark \u2714\ufe0f|check \u2705|question \u2753|exclamation \u2757|bulb \ud83d\udca1|memo \ud83d\udcdd|book \ud83d\udcd6|books \ud83d\udcda|bookmark \ud83d\udd16|pushpin \ud83d\udccc|paperclip \ud83d\udcce|link \ud83d\udd17|lock \ud83d\udd12|key \ud83d\udd11|bell \ud83d\udd14|mag \ud83d\udd0d|hammer \ud83d\udd28|wrench \ud83d\udd27|gear \u2699\ufe0f|bug \ud83d\udc1b|package \ud83d\udce6|computer \ud83d\udcbb|phone \ud83d\udcf1|email \ud83d\udce7|calendar \ud83d\udcc5|chart_with_upwards_trend \ud83d\udcc8|trophy \ud83c\udfc6|gift \ud83c\udf81|coffee \u2615|beer \ud83c\udf7a|pizza \ud83c\udf55|cloud \u2601\ufe0f|snowflake \u2744\ufe0f|umbrella \u2614|checkered_flag \ud83c\udfc1|construction \ud83d\udea7|hourglass \u231b|alarm_clock \u23f0|100 \ud83d\udcaf|ghost \ud83d\udc7b|skull \ud83d\udc80|raised_hands \ud83d\ude4c|point_right \ud83d\udc49|point_left \ud83d\udc48|point_up \u261d\ufe0f|point_down \ud83d\udc47|handshake \ud83e\udd1d|v \u270c\ufe0f|zzz \ud83d\udca4|arrow_right \u27a1\ufe0f|arrow_left \u2b05\ufe0f|arrow_up \u2b06\ufe0f|arrow_down \u2b07\ufe0f|information_source \u2139\ufe0f|no_entry \u26d4|red_circle \ud83d\udd34|green_circle \ud83d\udfe2|large_blue_circle \ud83d\udd35').split('|').map(entry=>{ const at=entry.indexOf(' '); return [entry.slice(0,at),entry.slice(at+1)]; }));
     function scrollToHeading(order) {
       const target=headingElements()[order], area=target && scrollParent(target);
@@ -323,7 +450,7 @@
       }
       // Previews are widget decorations under a block, never part of the document:
       // Mermaid diagrams, display math and raw HTML (kept verbatim by protect.js).
-      const previews={mermaid:mermaidWidget,'raw-math':mathBlockWidget,'raw-html':htmlBlockWidget};
+      const previews={mermaid:mermaidWidget,'raw-math':mathBlockWidget,'raw-html':htmlBlockWidget,'raw-note':noteReturnWidget};
       function previewPlugin() {
         const build=doc=>{
           const widgets=[];
@@ -569,7 +696,8 @@
     function baseName(path) { return path ? path.replace(/^.*[\\/]/,'') : '未打开文件'; }
     // History is supplied and persisted by the native shell. WebView localStorage
     // may be cleared with the browser profile, so it must not be the source of truth.
-    let historyEntries = [];
+    let historyEntries = [], readOnlyMode = false, readOnlyMarkdown = '', readOnlySeq = 0;
+    let tabEntries = [], activeTabId = 0, currentDocPath = '';
     function openHistory(path) {
       if(!path) return;
       byId('history-wrap').classList.remove('open');
@@ -604,9 +732,11 @@
     // list is rebuilt only when the set of headings actually changes.
     let outlineSignature='', outlineHeadings=[], outlineButtons=[], activeHeading=-1, spySurface=null, spyFrame=0;
     function headingElements() {
-      return [...document.querySelectorAll('.toastui-editor-ww-container .toastui-editor-contents :is(h1,h2,h3,h4,h5,h6)')];
+      const root=readOnlyMode ? byId('readonly-body') : document.querySelector('.toastui-editor-ww-container .toastui-editor-contents');
+      return root ? [...root.querySelectorAll(':is(h1,h2,h3,h4,h5,h6)')] : [];
     }
     function scrollParent(node) {
+      if(!node) return null;
       for(let current=node.parentElement; current && current!==document.body; current=current.parentElement){ const overflow=getComputedStyle(current).overflowY; if((overflow==='auto'||overflow==='scroll') && current.scrollHeight>current.clientHeight) return current; }
       return null;
     }
@@ -661,7 +791,8 @@
     const encodeSegment=segment=>{ try { return encodeURIComponent(decodeURIComponent(segment)); } catch(error) { return encodeURIComponent(segment); } };
     function patchImages() {
       if(!documentBase) return;
-      byId('editor').querySelectorAll('img').forEach(img=>{ const raw=img.getAttribute('src')||''; if(raw && !/^(?:[a-z]+:|\/\/|#)/i.test(raw)) img.src=documentBase+raw.split('/').map(encodeSegment).join('/'); });
+      const scope=readOnlyMode ? byId('readonly-body') : byId('editor');
+      scope.querySelectorAll('img').forEach(img=>{ const raw=img.getAttribute('src')||''; if(raw && !/^(?:[a-z]+:|\/\/|#)/i.test(raw)) img.src=documentBase+raw.split('/').map(encodeSegment).join('/'); });
     }
     // Typing only announces "dirty" once; the text itself is fetched by the
     // native side when it needs to save.  Nothing here is proportional to the
@@ -740,15 +871,94 @@
         return ' '.repeat(indent)+line.slice(lead);
       }).join('\n');
     }
+    // Preserve original table delimiter rows and runs of 2+ blank lines outside code fences
+    // whenever the surrounding header/anchors still match verbatim.
+    const tableSeparatorLine=/^\s*\|?(?:\s*:?-+:?\s*\|)+\s*(?::?-+:?\s*\|?)?\s*$|^\s*\|\s*:?-+:?\s*\|\s*$/;
+    const tableHeaderKey=line=>line.trim().replace(/^\||\|$/g,'').split('|').map(cell=>cell.trim()).join('|');
+    const tableAlignKey=line=>line.trim().replace(/^\||\|$/g,'').split('|').map(cell=>{ const text=cell.trim(); return (text.startsWith(':')?'L':'')+(text.endsWith(':')?'R':''); }).join(',');
+    let savedTableSeps=new Map(), savedBlankRuns=new Map();
+    function captureFormat(markdown) {
+      savedTableSeps=new Map(); savedBlankRuns=new Map();
+      const lines=String(markdown||'').replace(/\r\n/g,'\n').split('\n');
+      let fence='', prevNonBlank='', blankRun=0;
+      for(let i=0; i<lines.length; i++) {
+        const line=lines[i], opener=/^\s*(`{3,}|~{3,})/.exec(line);
+        if(opener) {
+          if(!fence && prevNonBlank && blankRun>=2) {
+            const key=prevNonBlank+'\0'+line.trim();
+            if(!savedBlankRuns.has(key)) savedBlankRuns.set(key,[]);
+            savedBlankRuns.get(key).push(blankRun);
+          }
+          fence = !fence ? opener[1][0] : (opener[1][0]===fence ? '' : fence);
+          blankRun=0; prevNonBlank=line.trim(); continue;
+        }
+        if(fence) { blankRun=0; continue; }
+        if(line.trim()==='') { blankRun++; continue; }
+        if(prevNonBlank && blankRun>=2) {
+          const key=prevNonBlank+'\0'+line.trim();
+          if(!savedBlankRuns.has(key)) savedBlankRuns.set(key,[]);
+          savedBlankRuns.get(key).push(blankRun);
+        }
+        if(blankRun===0 && i>0 && lines[i-1].includes('|') && line.includes('-') && tableSeparatorLine.test(line)) {
+          const key=tableHeaderKey(lines[i-1]);
+          if(!savedTableSeps.has(key)) savedTableSeps.set(key,[]);
+          savedTableSeps.get(key).push({align:tableAlignKey(line),raw:line});
+        }
+        prevNonBlank=line.trim(); blankRun=0;
+      }
+    }
+    function applyFormat(markdown) {
+      const seps=new Map([...savedTableSeps.entries()].map(([k,v])=>[k,v.slice()]));
+      const blanks=new Map([...savedBlankRuns.entries()].map(([k,v])=>[k,v.slice()]));
+      const lines=markdown.split('\n'), out=[];
+      let fence='', prevNonBlank='', pendingBlanks=0;
+      const flushBlanks=nextTrimmed=>{
+        if(pendingBlanks>0) {
+          let count=pendingBlanks;
+          const queue=prevNonBlank ? blanks.get(prevNonBlank+'\0'+nextTrimmed) : null;
+          if(queue && queue.length) {
+            const wanted=queue.shift();
+            if(count===1 && wanted>1) count=wanted;
+          }
+          for(let k=0; k<count; k++) out.push('');
+          pendingBlanks=0;
+        }
+      };
+      for(let i=0; i<lines.length; i++) {
+        const line=lines[i], opener=/^\s*(`{3,}|~{3,})/.exec(line);
+        if(opener) {
+          if(!fence) flushBlanks(line.trim());
+          fence = !fence ? opener[1][0] : (opener[1][0]===fence ? '' : fence);
+          out.push(line); prevNonBlank=line.trim(); continue;
+        }
+        if(fence) { out.push(line); continue; }
+        if(line.trim()==='') { pendingBlanks++; continue; }
+        const wasGap=pendingBlanks>0;
+        flushBlanks(line.trim());
+        let finalLine=line;
+        if(!wasGap && out.length && out[out.length-1].includes('|') && line.includes('-') && tableSeparatorLine.test(line)) {
+          const queue=seps.get(tableHeaderKey(out[out.length-1]));
+          if(queue) {
+            const align=tableAlignKey(line), idx=queue.findIndex(entry=>entry.align===align);
+            if(idx>=0) finalLine=queue.splice(idx,1)[0].raw;
+          }
+        }
+        out.push(finalLine); prevNonBlank=finalLine.trim();
+      }
+      for(let k=0; k<pendingBlanks; k++) out.push('');
+      return out.join('\n');
+    }
     function loadMarkdown(markdown) {
       bulletMarker=detectBulletMarker(markdown||'');
       listIndent=detectListIndent(markdown||'');
+      captureFormat(markdown||'');
       protectState=MoyueProtect.protect(markdown||'');
       editor.setMarkdown(protectState.text,false);
     }
     function currentMarkdown() {
+      if(readOnlyMode) return readOnlyMarkdown;
       if(loadFailed || loadPending) throw new Error('document is not loaded; refusing to export editor content');
-      return MoyueProtect.restore(applyListIndent(applyBulletMarker(editor.getMarkdown())),protectState);
+      return applyFormat(MoyueProtect.restore(applyListIndent(applyBulletMarker(editor.getMarkdown())),protectState));
     }
     function failLoad(error) {
       loadFailed=true; protectState=null;
@@ -791,7 +1001,7 @@
     function clearFindHighlight() { if(window.CSS && CSS.highlights) { CSS.highlights.delete('find-all'); CSS.highlights.delete('find-current'); } }
     function collectMatches(query) {
       findRanges=[];
-      const root=document.querySelector('.toastui-editor-ww-container .ProseMirror');
+      const root=readOnlyMode ? byId('readonly-body') : document.querySelector('.toastui-editor-ww-container .ProseMirror');
       if(!root || !query) return;
       const needle=query.toLowerCase(), walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
       for(let node; (node=walker.nextNode()); ) {
@@ -852,6 +1062,312 @@
     // A missing image shows its alt text in a dashed box instead of leaving a gap.
     byId('editor').addEventListener('error',event=>{ if(event.target.tagName==='IMG' && event.target.closest('.toastui-editor-ww-container')) event.target.classList.add('img-broken'); },true);
     byId('editor').addEventListener('load',event=>{ if(event.target.tagName==='IMG' && event.target.closest('.toastui-editor-ww-container')) event.target.classList.remove('img-broken'); },true);
+    byId('readonly-view').addEventListener('error',event=>{ if(event.target.tagName==='IMG') event.target.classList.add('img-broken'); },true);
+    byId('readonly-view').addEventListener('load',event=>{ if(event.target.tagName==='IMG') event.target.classList.remove('img-broken'); },true);
+    // Footnote click jump: [^id] jumps to its definition; ↩ returns to the first reference.
+    byId('editor-wrap').addEventListener('click',event=>{
+      const fn=event.target.closest && event.target.closest('.md-footnote');
+      if(fn) { event.preventDefault(); const raw=fn.getAttribute('data-footnote')||fn.textContent||''; jumpToFootnote(raw.replace(/^\[\^|\]$/g,''),false); return; }
+      const back=event.target.closest && event.target.closest('.md-note-back');
+      if(back && readOnlyMode) { event.preventDefault(); jumpToFootnote(back.dataset.footnote||'',true); }
+    });
+    // ---- lightweight read-only viewer for large documents (>500 KB) ------------
+    const escapeHtml=text=>String(text||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    const codeAliases={js:'javascript',jsx:'javascript',mjs:'javascript',cjs:'javascript',ts:'typescript',tsx:'typescript',py:'python',python3:'python',sh:'bash',shell:'bash',zsh:'bash',console:'bash',yml:'yaml','c#':'csharp',cs:'csharp','c++':'cpp',html:'markup',xml:'markup',svg:'markup',vue:'markup',md:'markdown',ps1:'powershell',golang:'go',rs:'rust',jsonc:'json',json5:'json',patch:'diff',conf:'ini',properties:'ini'};
+    function highlightCodeHtml(text,language) {
+      const name=codeAliases[String(language||'').trim().toLowerCase()]||String(language||'').trim().toLowerCase();
+      const grammar=window.Prism && name && Prism.languages[name];
+      if(!grammar || text.length>30000) return escapeHtml(text);
+      const renderTokens=tokens=>tokens.map(token=>{
+        if(typeof token==='string') return escapeHtml(token);
+        const cls=[token.type].concat(token.alias||[]).map(t=>'tok-'+t).join(' ');
+        const body=Array.isArray(token.content)?renderTokens(token.content):(typeof token.content==='object'?renderTokens([token.content]):escapeHtml(token.content));
+        return '<span class="'+cls+'">'+body+'</span>';
+      }).join('');
+      try { return renderTokens(Prism.tokenize(text,grammar)); } catch(error) { return escapeHtml(text); }
+    }
+    function safeUrl(url) {
+      const value=String(url||'').trim();
+      if(/^(javascript|vbscript|data(?!:image\/)):/i.test(value)) return '#';
+      if(/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(value)) return value;
+      return documentBase ? documentBase+value.split('/').map(encodeSegment).join('/') : value;
+    }
+    function renderInlineHtml(text) {
+      const placeholders=[];
+      const hold=html=>{ const id='\u0000'+(placeholders.length)+'\u0000'; placeholders.push(html); return id; };
+      let out=String(text||'');
+      out=out.replace(/`([^`\n]+)`/g,(_,code)=>hold('<code>'+escapeHtml(code)+'</code>'));
+      out=out.replace(/\$\$[^$\n]+\$\$|\$(?![\s$])([^$\n]+?)(?<![\s\\])\$/g,match=>{
+        const display=match.startsWith('$$'), tex=match.slice(display?2:1,display?-2:-1);
+        return hold('<span class="md-math'+(display?' md-math-display':'')+'" data-tex="'+escapeHtml(tex)+'" data-display="'+(display?'1':'0')+'">'+escapeHtml(tex)+'</span>');
+      });
+      out=out.replace(/<(kbd|sub|sup|mark|u|ins|b|strong|i|em|del|s|small|code|br)(?:\s[^<>\n]*)?(\/?)>/gi,(m,tag)=>hold(m));
+      out=out.replace(/<\/(kbd|sub|sup|mark|u|ins|b|strong|i|em|del|s|small|code)>/gi,m=>hold(m));
+      out=out.replace(/!\[([^\]]*)\]\((?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\)/g,(_,alt,a,b)=>hold('<img alt="'+escapeHtml(alt)+'" src="'+escapeHtml(safeUrl(a||b))+'">'));
+      out=out.replace(/\[([^\]\n]+)\]\((?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\)/g,(_,label,a,b)=>hold('<a href="'+escapeHtml(safeUrl(a||b))+'">'+escapeHtml(label)+'</a>'));
+      out=out.replace(/\[\^([^\]\n]+)\]/g,(_,id)=>hold('<span class="md-footnote" data-footnote="'+escapeHtml(id)+'">[^'+escapeHtml(id)+']</span>'));
+      out=escapeHtml(out);
+      out=out.replace(/==(?=[^\s=])([^=\n]*?[^\s=])==/g,'<mark class="md-highlight">$1</mark>');
+      out=out.replace(/\*\*([^\n*]+)\*\*/g,'<strong>$1</strong>').replace(/__([^\n_]+)__/g,'<strong>$1</strong>');
+      out=out.replace(/~~([^\n~]+)~~/g,'<del>$1</del>');
+      out=out.replace(/(?<![*\w])\*([^*\s][^\n*]*?)\*(?![*\w])/g,'<em>$1</em>');
+      out=out.replace(/:([a-z0-9_+-]{1,24}):/g,(all,name)=>EMOJI[name]||all);
+      out=out.replace(/\u0000(\d+)\u0000/g,(_,index)=>{
+        const val=placeholders[Number(index)];
+        if(val.startsWith('<') && /^<\/?(kbd|sub|sup|mark|u|ins|b|strong|i|em|del|s|small|code|br)/i.test(val)) {
+          const name=/^<\/?([a-z]+)/i.exec(val)[1].toLowerCase();
+          const cls={kbd:'md-kbd',sub:'md-sub',sup:'md-sup',mark:'md-highlight',u:'md-underline',ins:'md-underline',del:'md-del',s:'md-del',small:'md-small',code:'md-codeish'}[name];
+          if(name==='br') return '<br>';
+          return val.startsWith('</') ? '</span>' : '<span'+(cls?' class="'+cls+'"':'')+'>';
+        }
+        return val;
+      });
+      return out;
+    }
+    function renderReadOnlyBlockHtml(lines,start,end) {
+      const html=[]; let i=start;
+      while(i<end) {
+        const line=lines[i];
+        if(line.trim()==='') { i++; continue; }
+        let match;
+        if((match=/^\s*(`{3,}|~{3,})([\w+-]*)/.exec(line))) {
+          const ch=match[1][0], len=match[1].length, lang=match[2], codeLines=[]; i++;
+          while(i<end) {
+            const close=/^\s*(`{3,}|~{3,})\s*$/.exec(lines[i]);
+            if(close && close[1][0]===ch && close[1].length>=len) { i++; break; }
+            codeLines.push(lines[i]); i++;
+          }
+          const src=codeLines.join('\n');
+          html.push('<pre data-language="'+escapeHtml(lang)+'"><code class="language-'+escapeHtml(lang)+'">'+highlightCodeHtml(src,lang)+'</code></pre>');
+          continue;
+        }
+        if(/^\s*\$\$/.test(line)) {
+          const parts=[line]; i++;
+          if(!/^\s*\$\$.+\$\$\s*$/.test(line)) { while(i<end) { parts.push(lines[i]); if(/\$\$\s*$/.test(lines[i])) { i++; break; } i++; } }
+          const tex=parts.join('\n').trim().replace(/^\$\$\s*/,'').replace(/\s*\$\$$/,'');
+          html.push('<div class="mermaid-preview math-preview" data-tex="'+escapeHtml(tex)+'" data-display="1">'+escapeHtml(tex)+'</div>');
+          continue;
+        }
+        if((match=/^\s*(#{1,6})\s+(.*)$/.exec(line))) {
+          html.push('<h'+match[1].length+'>'+renderInlineHtml(match[2].replace(/\s+#+\s*$/,''))+'</h'+match[1].length+'>'); i++; continue;
+        }
+        if(/^\s*(?:[-*_]\s*){3,}$/.test(line)) { html.push('<hr>'); i++; continue; }
+        if(/^\s*\[toc\]\s*$/i.test(line)) { html.push('<div class="md-toc" data-ro-toc="1"></div>'); i++; continue; }
+        if((match=/^\s*\[\^([^\]\n]+)\]:\s*(.*)$/.exec(line))) {
+          const id=match[1], body=[match[2]]; i++;
+          while(i<end && /^(?: {4}|\t)/.test(lines[i])) { body.push(lines[i].trim()); i++; }
+          html.push('<div data-fn-def="'+escapeHtml(id)+'" style="font-size:14px;color:var(--quote);margin:.6em 0"><strong>[^'+escapeHtml(id)+']:</strong> '+renderInlineHtml(body.join(' '))+' <button type="button" class="md-note-back" data-footnote="'+escapeHtml(id)+'">↩ 返回引用</button></div>');
+          continue;
+        }
+        if(line.includes('|') && i+1<end && lines[i+1].includes('-') && tableSeparatorLine.test(lines[i+1])) {
+          const cells=row=>row.trim().replace(/^\||\|$/g,'').split('|').map(cell=>cell.trim());
+          const head=cells(line); i+=2;
+          let tbl='<table><thead><tr>'+head.map(c=>'<th>'+renderInlineHtml(c)+'</th>').join('')+'</tr></thead><tbody>';
+          while(i<end && lines[i].trim()!=='' && lines[i].includes('|')) { tbl+='<tr>'+cells(lines[i]).map(c=>'<td>'+renderInlineHtml(c)+'</td>').join('')+'</tr>'; i++; }
+          html.push(tbl+'</tbody></table>'); continue;
+        }
+        if(/^\s*>\s?/.test(line)) {
+          const quoteLines=[];
+          while(i<end && /^\s*>\s?/.test(lines[i])) { quoteLines.push(lines[i].replace(/^\s*>\s?/,'')); i++; }
+          html.push('<blockquote>'+renderReadOnlyBlockHtml(quoteLines,0,quoteLines.length)+'</blockquote>'); continue;
+        }
+        if(/^\s*(?:[-*+]|\d+[.)])\s+/.test(line)) {
+          const ordered=/^\s*\d+[.)]\s+/.test(line), tag=ordered?'ol':'ul', items=[];
+          while(i<end && /^\s*(?:[-*+]|\d+[.)])\s+/.test(lines[i])) {
+            const raw=lines[i].replace(/^\s*(?:[-*+]|\d+[.)])\s+/,'');
+            const task=/^\[([ xX])\]\s+(.*)$/.exec(raw);
+            items.push(task ? '<li class="task-list-item"><input type="checkbox" disabled'+(task[1].toLowerCase()==='x'?' checked':'')+'> '+renderInlineHtml(task[2])+'</li>' : '<li>'+renderInlineHtml(raw)+'</li>');
+            i++;
+          }
+          html.push('<'+tag+'>'+items.join('')+'</'+tag+'>'); continue;
+        }
+        if(/^\s*<(?:div|details|table|figure|p|center|section|blockquote|hr)\b/i.test(line)) {
+          const rawLines=[line]; i++;
+          while(i<end && lines[i].trim()!=='') { rawLines.push(lines[i]); i++; }
+          const tmp=document.createElement('div');
+          const parsed=new DOMParser().parseFromString(rawLines.join('\n'),'text/html').body;
+          sanitizeInto(parsed); tmp.append(...parsed.childNodes);
+          html.push('<div class="html-preview">'+tmp.innerHTML+'</div>'); continue;
+        }
+        const para=[];
+        while(i<end && lines[i].trim()!=='' && !/^\s*(?:#{1,6}\s|`{3,}|~{3,}|>\s?|(?:[-*+]|\d+[.)])\s+|\$\$|\[toc\]\s*$|\[\^[^\]\n]+\]:|(?:[-*_]\s*){3,}$)/i.test(lines[i])) {
+          if(lines[i].includes('|') && i+1<end && lines[i+1].includes('-') && tableSeparatorLine.test(lines[i+1])) break;
+          para.push(lines[i]); i++;
+        }
+        html.push('<p>'+para.map(renderInlineHtml).join('<br>')+'</p>');
+      }
+      return html.join('\n');
+    }
+    function hydrateReadOnlyExtras(container) {
+      const mathNodes=container.querySelectorAll('[data-tex]');
+      if(mathNodes.length) mathNodes.forEach(node=>renderMath(node,node.dataset.tex,node.dataset.display==='1'));
+      const tocs=container.querySelectorAll('[data-ro-toc]');
+      if(tocs.length) {
+        const headings=headingElements();
+        tocs.forEach(toc=>{
+          toc.textContent='';
+          headings.forEach((h,order)=>{
+            const item=document.createElement('div'); item.className='md-toc-item'; item.textContent=h.textContent.trim()||'（空标题）';
+            item.style.paddingLeft=(Number(h.tagName[1])-1)*18+'px'; item.onclick=()=>scrollToHeading(order); toc.appendChild(item);
+          });
+        });
+      }
+    }
+    function renderReadOnly(markdown,scrollTop) {
+      const seq=++readOnlySeq;
+      readOnlyMode=true; readOnlyMarkdown=String(markdown||'');
+      byId('app').classList.add('readonly');
+      const body=byId('readonly-body'); body.textContent='';
+      const lines=readOnlyMarkdown.replace(/\r\n/g,'\n').split('\n');
+      const CHUNK=300; let cursor=0;
+      const step=()=>{
+        if(seq!==readOnlySeq) return;
+        let end=Math.min(lines.length,cursor+CHUNK);
+        // Avoid splitting inside a fenced code block across chunks.
+        let inFence=false, fenceCh='';
+        for(let k=cursor; k<end; k++) {
+          const m=/^\s*(`{3,}|~{3,})/.exec(lines[k]);
+          if(m) { if(!inFence) { inFence=true; fenceCh=m[1][0]; } else if(m[1][0]===fenceCh) inFence=false; }
+        }
+        while(inFence && end<lines.length) {
+          const m=/^\s*(`{3,}|~{3,})\s*$/.exec(lines[end]);
+          end++; if(m && m[1][0]===fenceCh) break;
+        }
+        const wrapper=document.createElement('div');
+        wrapper.innerHTML=renderReadOnlyBlockHtml(lines,cursor,end);
+        body.appendChild(wrapper); cursor=end;
+        if(cursor===end && end===lines.length) {
+          hydrateReadOnlyExtras(body); patchImages(); renderOutline(true);
+          byId('state').textContent='只读预览';
+          if(scrollTop>0) byId('readonly-view').scrollTop=scrollTop;
+        } else {
+          if(cursor===CHUNK || (cursor<=CHUNK*2 && scrollTop===0)) { renderOutline(true); byId('state').textContent='只读载入中… '+Math.round(cursor/lines.length*100)+'%'; }
+          requestAnimationFrame(step);
+        }
+      };
+      step();
+    }
+    function exitReadOnly() {
+      if(!readOnlyMode) return;
+      const text=readOnlyMarkdown; readOnlySeq++; readOnlyMode=false;
+      byId('app').classList.remove('readonly');
+      byId('readonly-body').textContent='';
+      chrome.webview.postMessage('exit-readonly');
+      const finish=()=>{
+        changing=true; loadFailed=false;
+        try { loadMarkdown(text); } catch(error) { failLoad(error); }
+        if(!loadFailed) byId('state').textContent='就绪';
+        renderOutline(true); finishLoad();
+      };
+      if(text.length>150000) {
+        loadPending=true; changing=true; byId('state').textContent='正在载入…';
+        requestAnimationFrame(()=>requestAnimationFrame(()=>{ loadPending=false; finish(); }));
+      } else finish();
+    }
+    byId('readonly-edit').onclick=exitReadOnly;
+    // ---- dark mode ------------------------------------------------------------
+    function applyTheme(theme,persist) {
+      currentTheme = theme==='dark' ? 'dark' : 'light';
+      document.documentElement.dataset.theme=currentTheme;
+      const icon=byId('theme-icon');
+      if(icon) icon.setAttribute('d', currentTheme==='dark' ? 'M12 3v2m0 14v2m9-9h-2M5 12H3m15.36-6.36-1.41 1.41M7.05 16.95l-1.41 1.41m12.72 0-1.41-1.41M7.05 7.05 5.64 5.64M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10z' : 'M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z');
+      setLabel(byId('theme-toggle'), currentTheme==='dark' ? '切换浅色模式' : '切换深色模式');
+      mermaidCache.clear();
+      if(mermaidApi) {
+        mermaidApi.initialize({startOnLoad:false,securityLevel:'strict',theme:currentTheme==='dark'?'dark':'default',fontFamily:'"Microsoft YaHei","Segoe UI",sans-serif'});
+        document.querySelectorAll('.mermaid-preview').forEach(box=>{
+          const code=box.previousElementSibling && box.previousElementSibling.textContent;
+          if(code && box.querySelector('svg')) renderMermaid(code,box);
+        });
+      }
+      if(persist) {
+        try { localStorage.setItem('moyue.theme',currentTheme); } catch(e) {}
+        chrome.webview.postMessage('theme:'+currentTheme);
+      }
+    }
+    try { const saved=localStorage.getItem('moyue.theme'); if(saved==='dark') applyTheme('dark',false); } catch(e) {}
+    byId('theme-toggle').onclick=()=>applyTheme(currentTheme==='dark'?'light':'dark',true);
+    // ---- sidebar tabs & lazy file tree ----------------------------------------
+    let treeRoot='', treeCache=new Map(), expandedDirs=new Set();
+    function setSideTab(which) {
+      const files=which==='files';
+      byId('sidebar').classList.toggle('show-files',files);
+      byId('tab-outline').classList.toggle('active',!files);
+      byId('tab-files').classList.toggle('active',files);
+      if(files) chrome.webview.postMessage('list-dir:'+treeRoot);
+    }
+    byId('tab-outline').onclick=()=>setSideTab('outline');
+    byId('tab-files').onclick=()=>setSideTab('files');
+    function parentDirPath(path) {
+      const cleaned=String(path||'').replace(/[\\/]+$/,'');
+      const at=Math.max(cleaned.lastIndexOf('\\'),cleaned.lastIndexOf('/'));
+      return at>2 ? cleaned.slice(0,at) : (at>=0 ? cleaned.slice(0,at+1) : '');
+    }
+    function renderDirNodes(container,dirPath,depth) {
+      const entries=treeCache.get(dirPath)||[];
+      entries.forEach(entry=>{
+        const row=document.createElement('button'); row.type='button'; row.className='ft-row';
+        row.style.paddingLeft=(8+depth*14)+'px'; row.title=entry.path;
+        const isCurrent=!entry.isDir && currentDocPath && entry.path.toLowerCase()===currentDocPath.toLowerCase();
+        if(isCurrent) row.classList.add('active');
+        const icon=document.createElement('span'); icon.className='ft-icon';
+        const name=document.createElement('span'); name.className='ft-name'; name.textContent=entry.name;
+        row.append(icon,name);
+        if(entry.isDir) {
+          const open=expandedDirs.has(entry.path);
+          icon.textContent=open?'▾':'▸';
+          row.onclick=()=>{
+            if(expandedDirs.has(entry.path)) { expandedDirs.delete(entry.path); renderFileTree(); }
+            else { expandedDirs.add(entry.path); if(treeCache.has(entry.path)) renderFileTree(); else chrome.webview.postMessage('list-dir:'+entry.path); }
+          };
+          container.appendChild(row);
+          if(open && treeCache.has(entry.path)) renderDirNodes(container,entry.path,depth+1);
+        } else {
+          icon.textContent='📄';
+          row.onclick=()=>chrome.webview.postMessage('open-history:'+entry.path);
+          container.appendChild(row);
+        }
+      });
+    }
+    function renderFileTree() {
+      const rootLabel=byId('files-root');
+      rootLabel.textContent=treeRoot ? baseName(treeRoot.replace(/[\\/]+$/,''))||treeRoot : '未打开目录';
+      rootLabel.title=treeRoot;
+      const box=byId('filetree'); box.textContent='';
+      if(!treeRoot || !treeCache.has(treeRoot)) { const empty=document.createElement('div'); empty.className='ft-empty'; empty.textContent='暂无目录'; box.appendChild(empty); return; }
+      const entries=treeCache.get(treeRoot);
+      if(!entries.length) { const empty=document.createElement('div'); empty.className='ft-empty'; empty.textContent='目录中没有 Markdown 文件'; box.appendChild(empty); return; }
+      const frag=document.createDocumentFragment(); renderDirNodes(frag,treeRoot,0); box.appendChild(frag);
+    }
+    function setDirListing(data) {
+      if(!data || !data.path) return;
+      if(data.root || !treeRoot) { treeRoot=data.path; treeCache.clear(); expandedDirs.clear(); }
+      treeCache.set(data.path,Array.isArray(data.entries)?data.entries:[]);
+      if(!data.root && data.path!==treeRoot && !expandedDirs.has(data.path)) expandedDirs.add(data.path);
+      renderFileTree();
+    }
+    byId('files-up').onclick=()=>{ const up=parentDirPath(treeRoot); if(up && up!==treeRoot) chrome.webview.postMessage('list-dir-root:'+up); };
+    byId('files-refresh').onclick=()=>{ if(treeRoot) { treeCache.clear(); chrome.webview.postMessage('list-dir-root:'+treeRoot); } else chrome.webview.postMessage('list-dir:'); };
+    // ---- tab bar --------------------------------------------------------------
+    function renderTabs(tabs,activeId) {
+      if(Array.isArray(tabs)) { tabEntries=tabs; activeTabId=activeId||0; }
+      else tabEntries=[{id:1,title:currentDocPath?baseName(currentDocPath):'未命名',path:currentDocPath,dirty:jsDirty,readOnly:readOnlyMode}], activeTabId=1;
+      const bar=byId('tabs'); bar.textContent='';
+      tabEntries.forEach(tab=>{
+        const item=document.createElement('div'); item.className='tab-item'+(tab.id===activeTabId?' active':'');
+        item.setAttribute('role','tab'); item.setAttribute('aria-selected',tab.id===activeTabId?'true':'false'); item.title=tab.path||tab.title;
+        if(tab.dirty) { const dot=document.createElement('span'); dot.className='tab-dot'; item.appendChild(dot); }
+        const label=document.createElement('span'); label.className='tab-title'; label.textContent=tab.title||'未命名'; item.appendChild(label);
+        const close=document.createElement('button'); close.type='button'; close.className='tab-close'; close.textContent='×'; close.title='关闭标签页 (Ctrl+W)';
+        close.onclick=event=>{ event.stopPropagation(); chrome.webview.postMessage('close-tab:'+tab.id); };
+        item.appendChild(close);
+        item.onclick=()=>{ if(tab.id!==activeTabId) chrome.webview.postMessage('switch-tab:'+tab.id); };
+        item.onauxclick=event=>{ if(event.button===1) { event.preventDefault(); chrome.webview.postMessage('close-tab:'+tab.id); } };
+        bar.appendChild(item);
+        if(tab.id===activeTabId) item.scrollIntoView({block:'nearest',inline:'nearest'});
+      });
+    }
+    byId('tab-new').onclick=()=>chrome.webview.postMessage('command:new');
     // Ctrl+click opens a link (web page, another Markdown file, or a heading in this one).
     document.addEventListener('mouseover',event=>{ const link=event.target.closest && event.target.closest('a[href]'); if(link && !link.title) link.title='Ctrl+点击打开链接'; });
     document.addEventListener('click',event=>{
@@ -888,7 +1404,7 @@
     // commands are routed back to the native side.
     const post=message=>chrome.webview.postMessage(message);
     const ctrlShortcuts={
-      n:()=>post('command:new'), o:()=>post('command:open'), f:openFind, y:()=>editor.exec('redo'), p:()=>post('command:print'),
+      n:()=>post('command:new'), o:()=>post('command:open'), w:()=>post('close-tab:'+activeTabId), f:openFind, y:()=>editor.exec('redo'), p:()=>post('command:print'),
       s:event=>post(event.shiftKey?'command:save-as':'command:save'),
       '=':()=>post('command:zoom-in'), '+':()=>post('command:zoom-in'),
       '-':()=>post('command:zoom-out'), '_':()=>post('command:zoom-out'), '0':()=>post('command:zoom-reset')
@@ -897,40 +1413,74 @@
       const key=event.key.toLowerCase();
       let handler=null;
       if(event.key==='Escape') { if(findBar.classList.contains('show')) handler=closeFind; }
+      else if(event.ctrlKey && event.key==='Tab') { handler=()=>post(event.shiftKey?'command:prev-tab':'command:next-tab'); }
       else if(event.ctrlKey && event.altKey) { if(key==='l') handler=()=>post('format-code:'+currentMarkdown()); }
       else if(event.ctrlKey && !((key==='n' || key==='f') && event.shiftKey)) handler=ctrlShortcuts[key];
       if(!handler) return;
       event.preventDefault(); handler(event);
     });
+    function getScrollTop() {
+      if(readOnlyMode) return byId('readonly-view').scrollTop||0;
+      return spySurface && spySurface.isConnected ? spySurface.scrollTop||0 : 0;
+    }
+    function setScrollTop(top) {
+      if(!(top>0)) return;
+      if(readOnlyMode) { byId('readonly-view').scrollTop=top; return; }
+      const area=spySurface && spySurface.isConnected ? spySurface : (headingElements()[0] && scrollParent(headingElements()[0]));
+      if(area) area.scrollTop=top;
+    }
     function openDocument(data) {
-      changing=true; documentBase=data.base||''; loadFailed=false;
+      changing=true; documentBase=data.base||''; currentDocPath=data.path||''; loadFailed=false; readOnlySeq++;
+      if(data.theme) applyTheme(data.theme,false);
+      setHistory(data.history); byId('file').textContent=baseName(data.path);
+      jsDirty=!!data.dirty; changeRev=saveRev=0;
+      if(data.readOnly) {
+        renderWelcome(data.welcome);
+        renderTabs(data.tabs,data.activeTabId);
+        renderReadOnly(data.markdown,data.scrollTop||0);
+        changing=false;
+        return;
+      }
+      readOnlyMode=false; readOnlyMarkdown='';
+      byId('app').classList.remove('readonly'); byId('readonly-body').textContent='';
       try { loadMarkdown(data.markdown); }
       catch(error) { failLoad(error); }
-      jsDirty=false; changeRev=saveRev=0; setHistory(data.history); byId('file').textContent=baseName(data.path);
-      if(!loadFailed) byId('state').textContent='就绪';
-      renderWelcome(data.welcome); renderOutline(true); finishLoad();
+      if(!loadFailed) byId('state').textContent=jsDirty?'已修改':'就绪';
+      renderWelcome(data.welcome); renderTabs(data.tabs,data.activeTabId); renderOutline(true);
+      if(byId('sidebar').classList.contains('show-files') && currentDocPath) renderFileTree();
+      finishLoad();
+      if(data.scrollTop>0) setTimeout(()=>setScrollTop(data.scrollTop),20);
     }
     // The rendered document as a standalone HTML page (what is on screen, minus the editor).
     function exportHtml(title) {
-      const clone=document.querySelector('.toastui-editor-ww-container .ProseMirror').cloneNode(true);
+      const sourceNode=readOnlyMode ? byId('readonly-body') : document.querySelector('.toastui-editor-ww-container .ProseMirror');
+      const clone=sourceNode.cloneNode(true);
       clone.removeAttribute('contenteditable'); clone.removeAttribute('class');
       // Sources whose preview widget is already in the tree, and bookkeeping elements.
-      clone.querySelectorAll('.md-hide,.md-toc-source,.ProseMirror-trailingBreak,.ProseMirror-gapcursor,'+
+      clone.querySelectorAll('.md-hide,.md-toc-source,.md-note-back,.ProseMirror-trailingBreak,.ProseMirror-gapcursor,'+
         '[data-language="raw-math"],[data-language="raw-html"],[data-language="raw-yaml"],[data-language="raw-ref"],[data-language="raw-note"],[data-language="mermaid"]').forEach(element=>element.remove());
       clone.querySelectorAll('[contenteditable]').forEach(element=>element.removeAttribute('contenteditable'));
       clone.querySelectorAll('img').forEach(image=>{ const source=image.getAttribute('src')||''; if(documentBase && source.startsWith(documentBase)) image.setAttribute('src',source.slice(documentBase.length)); });
       const css=[...document.styleSheets].map(sheet=>{ try { return [...sheet.cssRules].map(rule=>rule.cssText).join('\n'); } catch(error) { return ''; } }).join('\n');
       const escape=text=>text.replace(/&/g,'&amp;').replace(/</g,'&lt;');
       return '<!doctype html>\n<html lang="zh-CN"><head><meta charset="utf-8"><title>'+escape(title||'')+'</title><style>'+css+
-        '\nhtml,body{height:auto!important;overflow:auto!important;margin:0;background:#fff}.toastui-editor-contents{max-width:900px;margin:0 auto}</style></head><body><div class="toastui-editor-contents">'+clone.innerHTML+'</div></body></html>';
+        '\nhtml,body{height:auto!important;overflow:auto!important;margin:0;background:#fff;color:#252a34}.toastui-editor-contents{max-width:900px;margin:0 auto}</style></head><body><div class="toastui-editor-contents">'+clone.innerHTML+'</div></body></html>';
     }
     window.Moyue={
       undo(){ editor.exec('undo'); },
       redo(){ editor.exec('redo'); },
-      setFileMetadata(data){ documentBase=data.base||''; byId('file').textContent=baseName(data.path); setHistory(data.history); patchImages(); },
+      setFileMetadata(data){ documentBase=data.base||''; currentDocPath=data.path||''; byId('file').textContent=baseName(data.path); setHistory(data.history); patchImages(); if(data.tabs) renderTabs(data.tabs,data.activeTabId); else renderTabs(); },
+      setTabs(tabs,activeId){ renderTabs(tabs,activeId); },
+      setDirListing,
+      setTheme(theme){ applyTheme(theme,false); },
+      toggleTheme(){ applyTheme(currentTheme==='dark'?'light':'dark',true); },
+      exitReadOnly,
+      getScrollTop,
+      setScrollTop,
+      getTabSnapshot(){ return Math.round(getScrollTop())+':'+currentMarkdown(); },
       setDocument(data){
         // Parsing a large document blocks the page for seconds: let the "loading" status paint first.
-        if(String(data.markdown||'').length>150000) {
+        if(!data.readOnly && String(data.markdown||'').length>150000) {
           loadPending=true; changing=true; byId('state').textContent='正在载入…'; byId('file').textContent=baseName(data.path);
           requestAnimationFrame(()=>requestAnimationFrame(()=>{ loadPending=false; openDocument(data); }));
           return;
@@ -938,6 +1488,7 @@
         openDocument(data);
       },
       setMarkdown(markdown){
+        if(readOnlyMode) { exitReadOnly(); }
         changing=true; loadFailed=false;
         try { loadMarkdown(markdown); } catch(error) { failLoad(error); }
         jsDirty=true; changeRev++; if(!loadFailed) byId('state').textContent='已修改';
@@ -946,7 +1497,7 @@
       getMarkdown(){ return currentMarkdown(); },
       // Edits typed while the save was in flight must stay "dirty".
       markSaved(){ if(changeRev===saveRev) { jsDirty=false; byId('state').textContent='已保存'; } else chrome.webview.postMessage('dirty'); },
-      getMarkdownForSave(){ const markdown=currentMarkdown(); saveRev=changeRev; return markdown; },
+      getMarkdownForSave(){ if(readOnlyMode) throw new Error('read-only preview cannot be saved'); const markdown=currentMarkdown(); saveRev=changeRev; return markdown; },
       imageSaved,
       exportHtml,
       find(){ openFind(); },

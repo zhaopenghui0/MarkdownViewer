@@ -88,12 +88,32 @@ const powershell = script => spawnSync('powershell', ['-NoProfile', '-Command', 
     await page.locator('.toastui-editor-ww-container .ProseMirror a', {hasText:'其他文件'}).click({modifiers:['Control']});
     await until(() => /other\.md/.test(title()), 'the linked file to open');
     await page.waitForFunction(() => document.querySelector('.toastui-editor-ww-container .ProseMirror h1')?.textContent === '另一个文件');
-    pass('Ctrl+click on a relative .md link opens that file');
+    assert.equal(await page.locator('#tabs .tab-item').count(), 2, 'opening a linked file opens a second tab');
+    pass('Ctrl+click on a relative .md link opens that file in a second tab');
 
-    await page.locator('.toastui-editor-ww-container .ProseMirror p').first().click().catch(() => page.locator('.toastui-editor-ww-container .ProseMirror h1').click());
+    // Switching back and forth keeps unsaved edits in the background tab.
+    await page.locator('.toastui-editor-ww-container .ProseMirror h1').click();
     await page.keyboard.press('End');
     await page.keyboard.type('未保存');
     await until(() => title().startsWith('* '), 'the modified marker');
+    await page.locator('#tabs .tab-item', {hasText:'笔记 测试.md'}).click();
+    await until(() => /笔记 测试\.md/.test(title()), 'switch back to first tab');
+    await page.locator('#tabs .tab-item', {hasText:'other.md'}).click();
+    await page.waitForFunction(() => document.querySelector('.toastui-editor-ww-container .ProseMirror h1')?.textContent.includes('未保存'));
+    pass('switching tabs preserves unsaved edits');
+
+    // File tree loads the real folder on disk.
+    await page.click('#tab-files');
+    await page.waitForFunction(() => [...document.querySelectorAll('#filetree .ft-name')].some(n => n.textContent === 'other.md'));
+    await page.click('#tab-outline');
+    pass('file tree lists Markdown files from the real folder');
+
+    // Dark mode persists into settings.ini.
+    await page.click('#theme-toggle');
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+    pass('dark mode toggles in WebView2');
+
+    // Closing with unsaved edits prompts; Cancel keeps open, No exits without writing.
     const beforeClose = fs.readFileSync(other, 'utf8');
     powershell(`(Get-Process -Id ${app.pid}).CloseMainWindow() | Out-Null`);
     await until(() => pressDialog('^(取消|Cancel)'), 'the unsaved-changes prompt (Cancel)', 8000);
@@ -105,8 +125,64 @@ const powershell = script => spawnSync('powershell', ['-NoProfile', '-Command', 
     await until(() => app.exitCode !== null, 'the application to exit', 8000);
     assert.equal(fs.readFileSync(other, 'utf8'), beforeClose, '"No" discards the edit without touching the file');
     pass('closing with unsaved edits prompts; Cancel keeps the app, No exits without writing');
-    assert.ok(fs.existsSync(path.join(work, 'data', 'settings.ini')), 'window state saved on exit');
-    pass('window state is saved on exit');
+    const settings = fs.readFileSync(path.join(work, 'data', 'settings.ini'), 'utf8');
+    assert.match(settings, /Theme=dark/, 'theme saved on exit');
+    pass('window state and theme are saved on exit');
+
+    // Second launch: "Yes" on unsaved prompt saves before closing, and >500 KB offers read-only preview.
+    const bigDoc = path.join(work, 'big.md');
+    fs.writeFileSync(bigDoc, '# 大文件\n\n' + '内容行 '.repeat(140000) + '\n', 'utf8');
+    const port2 = 9300 + Math.floor(Math.random() * 500);
+    const app2 = spawn(exe, [bigDoc], {env:{...process.env, MOYUE_DATA_DIR:path.join(work, 'data'),
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:`--remote-debugging-port=${port2}`}, stdio:'ignore'});
+    const pressDialogFor = (pid, pattern) => powershell(`Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes;
+      Add-Type -Namespace Win32 -Name Native -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr hWnd, uint msg, System.IntPtr wParam, System.IntPtr lParam);';
+      $root=[Windows.Automation.AutomationElement]::RootElement;
+      $dialogCond=New-Object Windows.Automation.AndCondition(
+        (New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ClassNameProperty,'#32770')),
+        (New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ProcessIdProperty,${pid})));
+      $buttonCond=New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ClassNameProperty,'Button');
+      foreach($dialog in $root.FindAll('Descendants',$dialogCond)){ foreach($b in $dialog.FindAll('Descendants',$buttonCond)){ if($b.Current.Name -match '${pattern}'){ [Win32.Native]::PostMessage([IntPtr]$b.Current.NativeWindowHandle, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; 'pressed'; exit } } }`) === 'pressed';
+    let browser2;
+    try {
+      await until(() => pressDialogFor(app2.pid, '^(是|Yes)'), 'large-file read-only prompt (Yes)', 12000);
+      for (let i = 0; i < 60 && !browser2; i++) {
+        try { browser2 = await chromium.connectOverCDP(`http://127.0.0.1:${port2}`); } catch (error) { await sleep(300); }
+      }
+      const page2 = await until(() => browser2.contexts().flatMap(c => c.pages()).find(p => p.url().includes('moyue.local')), 'second editor page');
+      await page2.waitForFunction(() => document.getElementById('app').classList.contains('readonly') && document.getElementById('readonly-body').textContent.includes('大文件'), null, {timeout:15000});
+      pass('large file (>500 KB) opens in lightweight read-only preview');
+      const saveTarget = path.join(work, 'other.md');
+      await browser2.close(); browser2 = null;
+      spawnSync('taskkill', ['/PID', String(app2.pid), '/T', '/F']);
+      // Clean save-on-close check on a small file.
+      const port3 = 9300 + Math.floor(Math.random() * 500);
+      const app3 = spawn(exe, [saveTarget], {env:{...process.env, MOYUE_DATA_DIR:path.join(work, 'data'),
+        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:`--remote-debugging-port=${port3}`}, stdio:'ignore'});
+      let browser3;
+      try {
+        for (let i = 0; i < 60 && !browser3; i++) {
+          try { browser3 = await chromium.connectOverCDP(`http://127.0.0.1:${port3}`); } catch (error) { await sleep(300); }
+        }
+        const page3 = await until(() => browser3.contexts().flatMap(c => c.pages()).find(p => p.url().includes('moyue.local')), 'third editor page');
+        await page3.waitForFunction(() => document.querySelector('.toastui-editor-ww-container .ProseMirror h1')?.textContent === '另一个文件');
+        await page3.locator('.toastui-editor-ww-container .ProseMirror h1').click();
+        await page3.keyboard.press('End');
+        await page3.keyboard.type('已保存关闭');
+        await until(() => powershell(`(Get-Process -Id ${app3.pid} -ErrorAction SilentlyContinue).MainWindowTitle`).startsWith('* '), 'dirty marker on app3');
+        powershell(`(Get-Process -Id ${app3.pid}).CloseMainWindow() | Out-Null`);
+        await until(() => pressDialogFor(app3.pid, '^(是|Yes)'), 'save-on-close prompt (Yes)', 8000);
+        await until(() => app3.exitCode !== null, 'app3 to exit after saving', 8000);
+        assert.ok(fs.readFileSync(saveTarget, 'utf8').includes('已保存关闭'), 'Yes writes edits before closing');
+        pass('closing with unsaved edits and choosing Yes saves before exiting');
+      } finally {
+        try { await browser3?.close(); } catch (error) { /* gone */ }
+        if (app3.exitCode === null) spawnSync('taskkill', ['/PID', String(app3.pid), '/T', '/F']);
+      }
+    } finally {
+      try { await browser2?.close(); } catch (error) { /* gone */ }
+      if (app2.exitCode === null) spawnSync('taskkill', ['/PID', String(app2.pid), '/T', '/F']);
+    }
   } finally {
     try { await browser?.close(); } catch (error) { /* already gone */ }
     if (app.exitCode === null) spawnSync('taskkill', ['/PID', String(app.pid), '/T', '/F']);

@@ -239,6 +239,85 @@ const {openEditor} = require('./harness.cjs');
     assert.ok(exported.startsWith('<!doctype html>') && exported.includes('小节 79') && !exported.includes('id="sidebar"'));
     pass('Ctrl+click opens links, long documents print on several pages, HTML export is standalone');
 
+    // Footnote click jump, table separator & extra blank lines preservation.
+    const formattedDoc = '# 首节\n\n\n第一段包含脚注[^n1]。\n\n' + '填充段落。\n\n'.repeat(28) +
+      '| a | b |\n| :-- | --: |\n| 1 | 2 |\n\n[^n1]: 脚注说明正文。\n';
+    assert.equal(await savedWith(formattedDoc), formattedDoc.trim());
+    await page.evaluate(markdown => Moyue.setDocument({path:'C:\\notes\\fn.md', markdown, welcome:false, history:[]}), formattedDoc);
+    await page.waitForSelector('.toastui-editor-ww-container .ProseMirror .md-footnote');
+    await page.locator('.toastui-editor-ww-container .ProseMirror .md-footnote').first().click();
+    await page.waitForFunction(() => {
+      const def = document.querySelector('[data-language="raw-note"]');
+      return def && def.getBoundingClientRect().top >= 0 && def.getBoundingClientRect().top < window.innerHeight;
+    });
+    await page.locator('.md-note-back').first().dispatchEvent('mousedown');
+    await page.waitForFunction(() => {
+      const ref = document.querySelector('.toastui-editor-ww-container .ProseMirror .md-footnote');
+      return ref && ref.getBoundingClientRect().top >= 0 && ref.getBoundingClientRect().top < window.innerHeight;
+    });
+    pass('footnote click jumps to definition and back; table separator and extra blank lines preserved');
+
+    // Dark mode toggle & standalone light export.
+    await page.evaluate(() => { messages.length = 0; });
+    await page.click('#theme-toggle');
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark');
+    assert.equal(await page.evaluate(() => localStorage.getItem('moyue.theme')), 'dark');
+    assert.ok(await page.evaluate(() => messages.includes('theme:dark')));
+    const lightExport = await page.evaluate(() => Moyue.exportHtml('dark-check'));
+    assert.ok(lightExport.includes('background:#fff') && !/<html[^>]*data-theme="dark"/.test(lightExport));
+    await page.click('#theme-toggle');
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'light');
+    pass('dark mode toggles, persists, and keeps HTML export light');
+
+    // Read-only preview for large documents: fast render, outline, find, no save.
+    const bigRo = '[TOC]\n\n' + Array.from({length:400}, (_, i) => `## 大节 ${i}\n\n内容 ${i}，关键词FINDME，脚注[^f1]。`).join('\n\n') + '\n\n[^f1]: 只读脚注。\n';
+    assert.ok(bigRo.length > 10000);
+    await page.evaluate(markdown => Moyue.setDocument({path:'C:\\notes\\huge.md', markdown, readOnly:true, welcome:false, history:[]}), bigRo);
+    await page.waitForFunction(() => document.getElementById('app').classList.contains('readonly') && document.getElementById('state').textContent === '只读预览', null, {timeout:10000});
+    assert.equal(await page.locator('#readonly-banner').isVisible(), true);
+    assert.equal(await page.locator('#outline .outline-item').count(), 400);
+    assert.equal(await page.evaluate(() => { try { Moyue.getMarkdownForSave(); return 'saved'; } catch (e) { return 'blocked'; } }), 'blocked');
+    await page.keyboard.press('Control+f');
+    await page.fill('#find-input', 'FINDME');
+    await page.waitForFunction(() => document.getElementById('find-status').textContent === '1/400');
+    await page.keyboard.press('Escape');
+    pass('read-only preview renders quickly with outline, find, and save protection');
+
+    // File tree tab & multi-tab bar protocol.
+    await page.evaluate(() => { messages.length = 0; });
+    await page.click('#tab-files');
+    assert.ok(await page.evaluate(() => messages.some(m => m.startsWith('list-dir:'))));
+    await page.evaluate(() => Moyue.setDirListing({path:'C:\\notes', root:true, entries:[{name:'sub', path:'C:\\notes\\sub', isDir:true},{name:'a.md', path:'C:\\notes\\a.md', isDir:false}]}));
+    assert.deepEqual(await page.locator('#filetree .ft-name').allTextContents(), ['sub', 'a.md']);
+    await page.locator('#filetree .ft-row', {hasText:'sub'}).click();
+    assert.ok(await page.evaluate(() => messages.includes('list-dir:C:\\notes\\sub')));
+    await page.evaluate(() => { messages.length = 0; });
+    await page.locator('#filetree .ft-row', {hasText:'a.md'}).click();
+    assert.ok(await page.evaluate(() => messages.includes('open-history:C:\\notes\\a.md')));
+    await page.click('#tab-outline');
+    await page.evaluate(() => Moyue.setTabs([{id:1,title:'one.md',path:'C:\\notes\\one.md',dirty:true},{id:2,title:'two.md',path:'C:\\notes\\two.md',dirty:false}], 1));
+    assert.equal(await page.locator('#tabs .tab-item').count(), 2);
+    assert.equal(await page.locator('#tabs .tab-dot').count(), 1);
+    await page.evaluate(() => { messages.length = 0; });
+    await page.locator('#tabs .tab-item').nth(1).click();
+    await page.locator('#tabs .tab-close').nth(0).click();
+    await page.keyboard.press('Control+w');
+    await page.keyboard.press('Control+Tab');
+    assert.deepEqual(await page.evaluate(() => messages.filter(m => /^(switch-tab|close-tab|command:(next|prev)-tab)/.test(m))), ['switch-tab:2', 'close-tab:1', 'close-tab:1', 'command:next-tab']);
+    pass('file tree lazy loading and multi-tab bar protocol work');
+
+    // Dropped image goes through the same native bridge as pasted image.
+    await page.evaluate(markdown => Moyue.setDocument({path:'C:\\notes\\drop.md', base:'https://document.local/', markdown, welcome:false, history:[]}), '拖入测试\n');
+    await page.evaluate(() => { messages.length = 0; });
+    await page.evaluate(() => {
+      const file = new File([new Uint8Array([137, 80, 78, 71])], 'drop.png', {type:'image/png'});
+      const transfer = new DataTransfer(); transfer.items.add(file);
+      const target = document.querySelector('.toastui-editor-ww-container .ProseMirror');
+      target.dispatchEvent(new DragEvent('drop', {dataTransfer:transfer, bubbles:true, cancelable:true}));
+    });
+    await page.waitForFunction(() => messages.some(message => /^save-image:\d+:png:/.test(message)));
+    pass('dropped image goes through the native save-image bridge');
+
     // Shortcuts reach the native side.
 
     await page.evaluate(() => { messages.length = 0; });
