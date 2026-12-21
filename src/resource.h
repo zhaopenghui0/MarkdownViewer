@@ -26,6 +26,9 @@
 #define IDM_ZOOM_OUT            1023
 #define IDM_ZOOM_RESET          1024
 #define IDM_ABOUT               1030
+#define IDM_EXPORT_HTML         1040
+#define IDM_EXPORT_PDF          1041
+#define IDM_PRINT               1042
 
 #define IDC_RICH                2001
 #define IDC_TREE                2002

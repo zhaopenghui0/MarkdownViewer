@@ -3,23 +3,12 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const {chromium} = require(process.env.PLAYWRIGHT_PACKAGE || 'playwright');
+const {openEditor} = require('./harness.cjs');
 
 (async () => {
   const root = process.env.WEB_ASSET_ROOT || path.resolve(__dirname, '../assets/web');
-  const browser = await chromium.launch({headless:true, executablePath:process.env.CHROMIUM_PATH});
+  const {browser, page, errors} = await openEditor({viewport:{width:1200,height:700}});
   try {
-    const page = await browser.newPage({viewport:{width:1200,height:700}});
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    await page.addInitScript(() => {window.chrome = {webview:{postMessage(message){(window.messages ||= []).push(message);}}};});
-    await page.route('https://moyue.local/**', route => {
-      const name = new URL(route.request().url()).pathname.slice(1) || 'index.html';
-      return route.fulfill({body:fs.readFileSync(path.join(root,name)),
-        contentType:name.endsWith('.html')?'text/html':name.endsWith('.css')?'text/css':'application/javascript'});
-    });
-    await page.goto('https://moyue.local/index.html');
-    await page.waitForFunction(() => window.Moyue);
     const pass = text => console.log('PASS: ' + text);
 
     // Welcome page: shown for an empty startup, lists history, hides on edit.
@@ -197,6 +186,58 @@ const {chromium} = require(process.env.PLAYWRIGHT_PACKAGE || 'playwright');
     assert.match(await savedWith('+ 甲\n+ 乙\n'), /^\+ 甲\n\+ 乙$/);
     assert.match(await savedWith('- [ ] 待办\n- [x] 完成\n'), /^- \[ \] 待办\n- \[x\] 完成$/);
     pass('bullet marker follows the file, code blocks untouched');
+
+    // Rendering of constructs the editor itself cannot draw (all by decoration; text unchanged).
+    const rich = '[TOC]\n\n# 标题\n\n## 公式\n\n行内 $E=mc^2$ 与价格 $5 和 $10。\n\n$$\n\\int_0^1 x^2 dx\n$$\n\n按 <kbd>Ctrl</kbd>+<kbd>C</kbd>，H<sub>2</sub>O，换行<br>结束。表情 :rocket: 与脚注[^1]。\n\n[^1]: 脚注内容。\n\n<div align="center"><b>居中</b><script>window.hacked=1</script></div>\n';
+    await page.evaluate(markdown => Moyue.setDocument({path:'C:\\notes\\rich.md', markdown, welcome:false, history:[]}), rich);
+    await page.waitForFunction(() => document.querySelectorAll('.katex').length >= 2, null, {timeout:20000});
+    assert.deepEqual(await page.locator('.md-toc-item').allTextContents(), ['标题', '公式']);
+    assert.deepEqual(await page.locator('.md-kbd').allTextContents(), ['Ctrl', 'C']);
+    assert.deepEqual(await page.locator('.md-sub').allTextContents(), ['2']);
+    assert.ok(await page.locator('.ProseMirror-widget', {hasText:'\u{1F680}'}).count() >= 1, 'emoji shortcode drawn');
+    assert.equal(await page.locator('.md-footnote').count(), 1);
+    assert.equal(await page.locator('.html-preview b').textContent(), '居中');
+    assert.equal(await page.locator('.html-preview script').count(), 0, 'scripts never reach the preview');
+    assert.equal(await page.evaluate(() => window.hacked), undefined);
+    assert.equal(await page.evaluate(() => Moyue.getMarkdown().trim()), rich.trim(), 'rendering must not change the Markdown');
+    assert.equal(await page.evaluate(() => /\$5 和 \$10/.test(document.querySelector('.toastui-editor-ww-container .ProseMirror').textContent)), true, 'prices stay text');
+    pass('math, HTML preview (sanitized), kbd/sub, emoji, footnote mark and [TOC] are drawn; Markdown unchanged');
+
+    // Nested lists keep the indentation style of the file.
+    for (const markdown of ['- a\n  - b\n    - c\n- d', '1. x\n   - y\n   - z\n2. w', '- 说明\n\n  ```js\n  let a;\n  ```\n\n- 下一项'.replace('\n\n- 下一项', '\n- 下一项')]) {
+      assert.equal(await savedWith(markdown + '\n'), markdown);
+    }
+    pass('nested list indentation follows the file');
+
+    // Images: broken ones get a placeholder; pasted ones go through the native bridge.
+    await page.evaluate(markdown => Moyue.setDocument({path:'C:\\notes\\img.md', base:'https://document.local/', markdown, welcome:false, history:[]}), '![缺失](nope.png)\n\n![有空格](<my pic.png>)\n');
+    await page.waitForSelector('.toastui-editor-ww-container .ProseMirror img.img-broken');
+    assert.equal(await page.evaluate(() => document.querySelectorAll('img[src*="%2520"]').length), 0, 'no double encoding of %20');
+    await page.evaluate(() => { messages.length = 0; });
+    await page.evaluate(() => {
+      const file = new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', {type:'image/png'});
+      const transfer = new DataTransfer(); transfer.items.add(file);
+      const target = document.querySelector('.toastui-editor-ww-container .ProseMirror'); target.focus();
+      target.dispatchEvent(new ClipboardEvent('paste', {clipboardData:transfer, bubbles:true, cancelable:true}));
+    });
+    await page.waitForFunction(() => messages.some(message => /^save-image:\d+:png:/.test(message)));
+    await page.evaluate(() => { const id = Number(messages.find(message => message.startsWith('save-image:')).split(':')[1]); Moyue.imageSaved(id, 'img.assets/image-1.png'); });
+    await page.waitForFunction(() => Moyue.getMarkdown().includes('](img.assets/image-1.png)'));
+    pass('broken image placeholder, no double encoding, pasted image saved through the native bridge');
+
+    // Ctrl+click on links, print layout and HTML export.
+    await page.evaluate(markdown => Moyue.setDocument({path:'C:\\notes\\links.md', base:'https://document.local/', markdown, welcome:false, history:[]}), '[外链](https://example.com) 与 [本地](other.md)\n\n' + Array.from({length:80}, (_, i) => `## 小节 ${i}\n\n正文内容。`).join('\n\n') + '\n');
+    await page.evaluate(() => { messages.length = 0; });
+    await page.locator('.toastui-editor-ww-container .ProseMirror a', {hasText:'外链'}).click({modifiers:['Control']});
+    await page.locator('.toastui-editor-ww-container .ProseMirror a', {hasText:'本地'}).click({modifiers:['Control']});
+    assert.deepEqual(await page.evaluate(() => messages.filter(message => message.startsWith('open-link:'))), ['open-link:https://example.com', 'open-link:https://document.local/other.md']);
+    await page.emulateMedia({media:'print'});
+    const pdf = await page.pdf({format:'A4'});
+    assert.ok((pdf.toString('latin1').match(/\/Type\s*\/Page[^s]/g) || []).length > 3, 'a long document prints on several pages');
+    await page.emulateMedia({media:'screen'});
+    const exported = await page.evaluate(() => Moyue.exportHtml('links'));
+    assert.ok(exported.startsWith('<!doctype html>') && exported.includes('小节 79') && !exported.includes('id="sidebar"'));
+    pass('Ctrl+click opens links, long documents print on several pages, HTML export is standalone');
 
     // Shortcuts reach the native side.
 

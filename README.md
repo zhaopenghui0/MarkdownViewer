@@ -10,9 +10,13 @@ Windows 本地 Markdown 查看与编辑器。当前版本使用原生 Win32 外�
 - 点击左侧目录跳转到对应标题；标题栏的侧栏箭头可收起或展开目录。
 - 鼠标位于代码块时按 `Ctrl+Alt+L` 格式化受支持语言的代码块。
 - `` `mermaid `` 代码块下方会实时显示流程图、时序图等（首次遇到时才加载 `mermaid.min.js`，约 2.6 MB，普通文档不占内存；语法错误会就地提示，不影响保存的 Markdown）。
+- 数学公式（`$...$` 与 `$$...$$`）使用 KaTeX 渲染（首次遇到时按需加载 `katex\`，约 544 KB）；支持受控 HTML 区块预览（自动过滤 `<script>`/`<iframe>` 等危险标签和事件属性）、行内 HTML（`<kbd>`、`<sub>`、`<sup>`、`<mark>`、`<u>`、`<br>`、HTML 注释）、脚注标记样式、`[TOC]` 目录和 `:emoji:` 短代码。以上均为装饰渲染，保存的 Markdown 文本不变。
 - 代码块按 Typora 的 GitHub 配色着色（Python、JS/TS、Bash、JSON、SQL、HTML、Java、C/C++、Go、Rust 等）；语言标签只在悬停时出现。`==高亮==` 会显示为高亮；`**注意：**这是` 这类解析器不认的加粗会按加粗显示（光标进入时显示原标记），保存的文本不变。
+- 粘贴图片会保存到 `<文档名>.assets\` 目录并插入相对路径链接（未保存的新文档会暂用 data URL）；缺失图片显示带 alt 文本的虚线占位框。
+- `Ctrl+点击` 打开链接：网页链接调用系统默认浏览器，相对 `.md` 链接在应用内打开，`#锚点` 跳转到对应标题。
+- 支持“文件 > 导出为 HTML”、“导出为 PDF”和“打印”（`Ctrl+P`）。
 - `Ctrl+N` 新建，`Ctrl+F` 查找（`Enter` / `Shift+Enter` 上下跳转），`Ctrl+=` / `Ctrl+-` / `Ctrl+0` 缩放。
-- 打开其他文件、新建或关闭时若有未保存修改会先询问；保存沿用原文件的换行符和 BOM，并通过临时文件替换写入，非 UTF-8 文件不会被当作空文档覆盖。
+- 打开其他文件、新建或关闭时若有未保存修改会先询问；打开超过 100 万字符的大文件前会先提示；保存沿用原文件的换行符、BOM、无序列表符号和嵌套列表缩进（2 空格或与编号对齐），并通过临时文件替换写入，非 UTF-8 文件不会被当作空文档覆盖。
 - 编辑器无法原样往返的写法（front matter、HTML 标签与区块、行内注释、引用式链接、脚注、数学公式、行尾硬换行、嵌套围栏、`<T>` 之类的尖括号文字等）会以“原样块”显示源码，保存时逐字还原，不会被丢弃或改写，详见 `assets\web\protect.js`。文档无法载入时会禁止保存，避免用残留内容覆盖原文件。
 - 窗口位置、缩放、历史记录和 WebView2 数据保存在 `%LOCALAPPDATA%\MoYueMarkdown`（可用环境变量 `MOYUE_DATA_DIR` 改到别处，例如便携使用）。
 - 为降低内存，默认关闭 WebView2 的 GPU 加速和部分后台服务（实测小文档约 94 MB → 67 MB）；若滚动不够流畅，设置环境变量 `MOYUE_GPU=1` 恢复。
@@ -44,19 +48,25 @@ Windows 本地 Markdown 查看与编辑器。当前版本使用原生 Win32 外�
 .\test.ps1
 ```
 
-原样保护的单元测试为 `tests\protect_test.cjs`（仅需 Node.js），编辑器层面的检查为 `tests\protect_editor_test.cjs`。
+运行全部测试（含保护、UI、快捷键、排版、回归 6 套测试；首次需先 `npm install`，若 PowerShell 策略拦截 `npm.ps1` 请改用 `npm.cmd`）：
 
-大纲、查找、欢迎页和修改通知的浏览器测试为 `tests\ui_behavior_test.cjs`，环境要求相同。
+```powershell
+npm test
+```
 
-实时编辑回归测试位于 `tests\markdown_shortcuts_test.cjs`，需要 Node.js、Playwright 及其 Chromium。可通过 `PLAYWRIGHT_PACKAGE`、`CHROMIUM_PATH` 指定本地路径，通过 `WEB_ASSET_ROOT` 验证发布目录中的资源。
+额外驱动真实 `dist\MoYueMarkdown.exe` 验证原生壳行为（保存保留 BOM/CRLF、粘贴图片、`Ctrl+点击` 跳转、未保存关闭提示等）：
 
-实际文档的表格编辑及保存往返测试为 `tests\document_regression_test.cjs`，需设置 `MARKDOWN_CONTEXT_FILE` 为输入文件；测试只读原文件，将副本写到 `dist\tests\真实文档回归`（可通过 `REGRESSION_OUTPUT_DIR` 更换目录）。最近一次桌面程序保存实测及范围见 [实际文件回归记录](tests/REGRESSION-2026-10-28.md)。
+```powershell
+npm run test:native
+```
+
+测试通过 `tests\harness.cjs` 自动查找本地 Edge/Chromium，也可用 `PLAYWRIGHT_PACKAGE`、`CHROMIUM_PATH` 和 `WEB_ASSET_ROOT` 覆盖。实际文档回归测试默认使用内置的 `tests\fixtures\regression-source.md`，也可设置 `MARKDOWN_CONTEXT_FILE` 指定其他文件（只读原文件，副本写入 `dist\tests\真实文档回归` 或 `REGRESSION_OUTPUT_DIR`）。最近一次桌面程序保存实测及范围见 [实际文件回归记录](tests/REGRESSION-2026-10-28.md)。
 
 ## 源码结构
 
-- `src\webview_main.cpp`：Win32 窗口、文件操作、拖放、WebView2 通信和代码格式化命令。
+- `src\webview_main.cpp`：Win32 窗口、文件操作、拖放、WebView2 通信、导出/打印、图片落盘和代码格式化命令。
 - `src\code_formatter.cpp`：JSON、XML/HTML、SQL 和常见编程语言的代码格式化。
-- `assets\web\index.html`：编辑器界面、目录、样式和编辑行为。
+- `assets\web\index.html`：编辑器界面、目录、装饰渲染、导出 HTML 和编辑行为。
+- `assets\web\protect.js`：特殊 Markdown 语法的原样保护与还原。
+- `assets\web\katex\`、`assets\web\mermaid.min.js`、`assets\web\prism-bundle.js`：按需加载的公式/图表渲染与语法高亮资源。
 - `src\app.rc`、`src\moyue.ico`：应用程序资源。
-
-`versions` 目录保存了旧实现的历史快照，不参与当前构建；若不需要回退，可单独手动删除。

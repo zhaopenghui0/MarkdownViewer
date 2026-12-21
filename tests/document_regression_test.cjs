@@ -2,11 +2,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const {chromium} = require(process.env.PLAYWRIGHT_PACKAGE || 'playwright');
+const {openEditor} = require('./harness.cjs');
 
 (async () => {
-  assert.ok(process.env.MARKDOWN_CONTEXT_FILE, 'MARKDOWN_CONTEXT_FILE must name a real document');
-  const source = path.resolve(process.env.MARKDOWN_CONTEXT_FILE);
+  // MARKDOWN_CONTEXT_FILE can name a real document (it is only read, never changed); the bundled sample is the default.
+  const source = path.resolve(process.env.MARKDOWN_CONTEXT_FILE || path.join(__dirname, 'fixtures/regression-source.md'));
   const hash = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
   const originalHash = hash(source);
   const root = process.env.WEB_ASSET_ROOT || path.resolve(__dirname, '../assets/web');
@@ -16,23 +16,9 @@ const {chromium} = require(process.env.PLAYWRIGHT_PACKAGE || 'playwright');
   const initial = fs.readFileSync(source,'utf8').replace(/^\uFEFF/,'') + '\n\n' + fs.readFileSync(path.join(__dirname,'fixtures/document-regression.md'),'utf8');
   const nativeInput = path.join(output,'实际文件综合回归.md');
   const roundtrip = path.join(output,'浏览器保存重开.md');
-  const browser = await chromium.launch({headless:true, executablePath:process.env.CHROMIUM_PATH});
-  const page = await browser.newPage({viewport:{width:1440,height:1000}});
-  page.setDefaultTimeout(4000);
-  const errors=[], checks=[];
+  const {browser, page, errors} = await openEditor({viewport:{width:1440,height:1000}, timeout:4000, exposeEditor:true, root});
+  const checks = [];
   const pass = name => {checks.push(name); console.log('PASS:', name);};
-  page.on('pageerror',error=>errors.push(error.message));
-  await page.route('https://moyue.local/**',async route=>{
-    const name=new URL(route.request().url()).pathname.slice(1)||'index.html';
-    const file=path.join(root,name);
-    if(!fs.existsSync(file)) return route.fulfill({status:404,body:''});
-    let body=fs.readFileSync(file);
-    if(name==='index.html') body=body.toString().replace('<script src="toastui-editor-all.min.js"></script>', `<script src="toastui-editor-all.min.js"></script><script>
-      window.chrome={webview:{postMessage(message){(window.messages ||= []).push(message);}}};
-      toastui.Editor=class extends toastui.Editor{constructor(options){super(options);window.testEditor=this;}};
-    </script>`);
-    return route.fulfill({body,contentType:name.endsWith('.html')?'text/html':name.endsWith('.css')?'text/css':'application/javascript'});
-  });
   await page.route('https://document.local/**',async route=>{
     if(new URL(route.request().url()).pathname==='/regression-image.svg') return route.fulfill({body:fs.readFileSync(path.join(output,'regression-image.svg')),contentType:'image/svg+xml'});
     return route.fulfill({status:404,body:''});
@@ -53,8 +39,6 @@ const {chromium} = require(process.env.PLAYWRIGHT_PACKAGE || 'playwright');
     }));
   }
   try {
-    await page.goto('https://moyue.local/index.html');
-    await page.waitForFunction(()=>window.Moyue);
     await load(initial);
     const baseline=await snapshot();
     assert.ok(baseline.tables.length>=4);

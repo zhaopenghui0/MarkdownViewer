@@ -95,6 +95,26 @@
     .toastui-editor-contents ol>li:before { color:#6b7480; }
     /* Inline styling drawn by decorations (see inlineStylePlugin). */
     .md-hide { display:none; }
+    .md-math { display:inline-block; vertical-align:middle; user-select:none; }
+    .md-math-display { display:block; text-align:center; margin:.4em 0; }
+    .math-preview { overflow-x:auto; }
+    .html-preview { margin:-.35em 0 1.1em; padding:8px 4px; overflow:auto; line-height:1.6; }
+    .html-preview img { display:inline-block; margin:0; vertical-align:middle; max-width:100%; }
+    .html-preview table { width:auto; }
+    .html-preview details { margin:.4em 0; }
+    .md-kbd { background:#f6f8fa; border:1px solid #d0d5db; border-bottom-width:2px; border-radius:4px; padding:0 .4em; font:.85em Consolas,"Microsoft YaHei",monospace; }
+    .md-sub { vertical-align:sub; font-size:.8em; }
+    .md-sup,.md-footnote { vertical-align:super; font-size:.75em; }
+    .md-footnote { color:#2b6fb2; }
+    .md-underline { text-decoration:underline; }
+    .md-del { text-decoration:line-through; }
+    .md-small { font-size:.85em; }
+    .md-codeish { font-family:Consolas,"Microsoft YaHei",monospace; background:#f3f4f5; padding:0 .3em; border-radius:3px; }
+    .md-toc { margin:.6em 0 1.2em; padding:10px 16px; background:#f8f8f8; border:1px solid #e7eaed; border-radius:4px; user-select:none; }
+    .md-toc-item { cursor:pointer; color:#2b6fb2; line-height:1.9; }
+    .md-toc-item:hover { text-decoration:underline; }
+    .md-toc-source { display:none; }
+    .toastui-editor-contents img.img-broken { display:inline-block; min-width:140px; min-height:48px; padding:10px 14px; border:1px dashed #c9cfd6; border-radius:6px; background:#fafbfc; color:#7a8393; font-size:13px; }
     .md-strong { font-weight:700; }
     .md-em { font-style:italic; }
     .md-highlight { background:#fff3a3; border-radius:2px; }
@@ -127,6 +147,13 @@
     #findbar button:hover { background:#f0f3f6; }
     ::highlight(find-all) { background-color:#ffe58f; color:inherit; }
     ::highlight(find-current) { background-color:#ff9f43; color:#fff; }
+    @media print {
+      #sidebar,#header,#findbar,#welcome,.toastui-editor-toolbar,.toastui-editor-md-container { display:none !important; }
+      html,body,#app,#main,#editor,.toastui-editor-defaultUI,.toastui-editor-main,.toastui-editor-main-container,.toastui-editor-ww-container,.toastui-editor-ww-container>*,.toastui-editor-contents { display:block !important; height:auto !important; max-height:none !important; overflow:visible !important; position:static !important; }
+      .toastui-editor-contents { padding:0 !important; }
+      .md-hide,.md-toc-source { display:none !important; }
+      pre,table,img,.mermaid-preview,.html-preview,blockquote { break-inside:avoid; }
+    }
     @media (max-width:760px) { #sidebar { width:190px; flex-basis:190px; } .toastui-editor-contents { width:100%; padding:28px 24px 60px; } }
   </style>
 </head>
@@ -175,6 +202,64 @@
       // Wait until typing pauses; a box that has been replaced meanwhile is skipped.
       setTimeout(()=>{ if(box.isConnected) renderMermaid(source,box); },250);
       return box;
+    }
+    // ---- KaTeX, loaded the first time a formula is shown ----------------------
+    let katexPromise=null;
+    function loadKatex() {
+      if(!katexPromise) katexPromise=new Promise((resolve,reject)=>{
+        const fail=()=>{ katexPromise=null; reject(new Error('KaTeX unavailable')); };
+        const style=document.createElement('link'); style.rel='stylesheet'; style.href='katex/katex.min.css'; document.head.appendChild(style);
+        const script=document.createElement('script'); script.src='katex/katex.min.js';
+        script.onload=()=>window.katex ? resolve(window.katex) : fail(); script.onerror=fail;
+        document.head.appendChild(script);
+      });
+      return katexPromise;
+    }
+    function renderMath(box,tex,display) {
+      const draw=katex=>{ try { katex.render(tex,box,{displayMode:display,throwOnError:false,strict:'ignore',output:'html'}); } catch(error) { box.textContent=tex; } };
+      if(window.katex) draw(window.katex); else { box.textContent=tex; loadKatex().then(draw).catch(()=>{}); }
+    }
+    function mathWidget(tex,display) {
+      const box=document.createElement('span'); box.className=display ? 'md-math md-math-display' : 'md-math'; box.contentEditable='false';
+      renderMath(box,tex,display); return box;
+    }
+    function mathBlockWidget(source) {
+      const box=document.createElement('div'); box.className='mermaid-preview math-preview'; box.contentEditable='false';
+      renderMath(box,source.trim().replace(/^\$\$\s*/,'').replace(/\s*\$\$$/,''),true); return box;
+    }
+    // ---- raw HTML blocks: a sanitized preview under the source ----------------
+    const SAFE_TAGS=new Set(('a abbr b blockquote br caption center code col colgroup dd del details div dl dt em figcaption figure font '+
+      'h1 h2 h3 h4 h5 h6 hr i img ins kbd li mark ol p pre q s samp small span strong sub summary sup table tbody td tfoot th thead tr u ul').split(' '));
+    const DROP_TAGS=/^(script|style|iframe|object|embed|link|meta|form|textarea|template|noscript|svg|math|base|frame|frameset)$/;
+    const SAFE_ATTRS=new Set(['href','src','alt','title','width','height','align','valign','colspan','rowspan','color','size','open','start']);
+    function sanitizeInto(node) {
+      for(const child of [...node.childNodes]) {
+        if(child.nodeType===8) { child.remove(); continue; }
+        if(child.nodeType!==1) continue;
+        const tag=child.tagName.toLowerCase();
+        if(DROP_TAGS.test(tag)) { child.remove(); continue; }
+        sanitizeInto(child);
+        if(!SAFE_TAGS.has(tag)) { child.replaceWith(...child.childNodes); continue; }
+        for(const attribute of [...child.attributes]) {
+          const name=attribute.name.toLowerCase(), value=attribute.value.trim();
+          const unsafeUrl=(name==='href' || name==='src') && /^(javascript|vbscript|data(?!:image\/)):/i.test(value);
+          if(!SAFE_ATTRS.has(name) || unsafeUrl) child.removeAttribute(attribute.name);
+        }
+        if(tag==='a') child.setAttribute('rel','noreferrer');
+      }
+    }
+    function htmlBlockWidget(source) {
+      const box=document.createElement('div'); box.className='html-preview'; box.contentEditable='false';
+      const body=new DOMParser().parseFromString(source,'text/html').body;
+      sanitizeInto(body); box.append(...body.childNodes); return box;
+    }
+    const EMOJI=Object.fromEntries(('smile \ud83d\ude04|smiley \ud83d\ude03|grin \ud83d\ude01|laughing \ud83d\ude06|joy \ud83d\ude02|wink \ud83d\ude09|blush \ud83d\ude0a|heart_eyes \ud83d\ude0d|sunglasses \ud83d\ude0e|thinking \ud83e\udd14|sob \ud83d\ude2d|cry \ud83d\ude22|angry \ud83d\ude20|+1 \ud83d\udc4d|thumbsup \ud83d\udc4d|-1 \ud83d\udc4e|thumbsdown \ud83d\udc4e|clap \ud83d\udc4f|pray \ud83d\ude4f|ok_hand \ud83d\udc4c|muscle \ud83d\udcaa|wave \ud83d\udc4b|eyes \ud83d\udc40|tada \ud83c\udf89|rocket \ud83d\ude80|fire \ud83d\udd25|star \u2b50|sparkles \u2728|zap \u26a1|boom \ud83d\udca5|heart \u2764\ufe0f|broken_heart \ud83d\udc94|warning \u26a0\ufe0f|x \u274c|white_check_mark \u2705|heavy_check_mark \u2714\ufe0f|check \u2705|question \u2753|exclamation \u2757|bulb \ud83d\udca1|memo \ud83d\udcdd|book \ud83d\udcd6|books \ud83d\udcda|bookmark \ud83d\udd16|pushpin \ud83d\udccc|paperclip \ud83d\udcce|link \ud83d\udd17|lock \ud83d\udd12|key \ud83d\udd11|bell \ud83d\udd14|mag \ud83d\udd0d|hammer \ud83d\udd28|wrench \ud83d\udd27|gear \u2699\ufe0f|bug \ud83d\udc1b|package \ud83d\udce6|computer \ud83d\udcbb|phone \ud83d\udcf1|email \ud83d\udce7|calendar \ud83d\udcc5|chart_with_upwards_trend \ud83d\udcc8|trophy \ud83c\udfc6|gift \ud83c\udf81|coffee \u2615|beer \ud83c\udf7a|pizza \ud83c\udf55|cloud \u2601\ufe0f|snowflake \u2744\ufe0f|umbrella \u2614|checkered_flag \ud83c\udfc1|construction \ud83d\udea7|hourglass \u231b|alarm_clock \u23f0|100 \ud83d\udcaf|ghost \ud83d\udc7b|skull \ud83d\udc80|raised_hands \ud83d\ude4c|point_right \ud83d\udc49|point_left \ud83d\udc48|point_up \u261d\ufe0f|point_down \ud83d\udc47|handshake \ud83e\udd1d|v \u270c\ufe0f|zzz \ud83d\udca4|arrow_right \u27a1\ufe0f|arrow_left \u2b05\ufe0f|arrow_up \u2b06\ufe0f|arrow_down \u2b07\ufe0f|information_source \u2139\ufe0f|no_entry \u26d4|red_circle \ud83d\udd34|green_circle \ud83d\udfe2|large_blue_circle \ud83d\udd35').split('|').map(entry=>{ const at=entry.indexOf(' '); return [entry.slice(0,at),entry.slice(at+1)]; }));
+    function scrollToHeading(order) {
+      const target=headingElements()[order], area=target && scrollParent(target);
+      if(!area) return;
+      const top=Math.max(0,target.getBoundingClientRect().top-area.getBoundingClientRect().top+area.scrollTop-28);
+      area.scrollTop=top; requestAnimationFrame(()=>{ area.scrollTop=top; });
+      setActiveHeading(order);
     }
     function liveMarkdownPlugin({pmState:{Plugin, TextSelection}, pmView:{Decoration, DecorationSet}}) {
       let composing=false, view=null, commitTimer=0;
@@ -236,15 +321,18 @@
         }
         return null;
       }
-      // A rendered diagram is shown under every top-level ```mermaid block as a
-      // widget decoration: it is not part of the document, so Markdown is unchanged.
-      function mermaidPlugin() {
+      // Previews are widget decorations under a block, never part of the document:
+      // Mermaid diagrams, display math and raw HTML (kept verbatim by protect.js).
+      const previews={mermaid:mermaidWidget,'raw-math':mathBlockWidget,'raw-html':htmlBlockWidget};
+      function previewPlugin() {
         const build=doc=>{
           const widgets=[];
           doc.forEach((node,offset)=>{
-            if(node.type.name==='codeBlock' && /^mermaid$/i.test((node.attrs.language||'').trim()) && node.textContent.trim()) {
+            if(node.type.name!=='codeBlock') return;
+            const language=String(node.attrs.language||'').trim().toLowerCase(), render=previews[language];
+            if(render && node.textContent.trim()) {
               const source=node.textContent;
-              widgets.push(Decoration.widget(offset+node.nodeSize,()=>mermaidWidget(source),{key:'mermaid:'+source,side:1}));
+              widgets.push(Decoration.widget(offset+node.nodeSize,()=>render(source),{key:language+':'+source,side:1}));
             }
           });
           return DecorationSet.create(doc,widgets);
@@ -286,57 +374,149 @@
         };
         return decorationPlugin(build);
       }
-      // Inline styling by decoration only; the document text is never changed.
-      //  - Emphasis the Markdown parser rejects ("**注意：**这是") is kept by protect.js as
-      //    a raw island; it is drawn here as real bold/italic with the markers hidden.
-      //  - ==highlight==.
-      // Markers reappear while the caret is inside a span, so it stays editable.
+      // Inline rendering by decoration only; the document text is never changed.
+      //  - Emphasis the parser rejects ("**注意：**这是") and other constructs protect.js keeps as
+      //    raw islands (math, <kbd>/<sub>/<sup>/<mark>/<u>, <br>, comments, footnote marks)
+      //    are drawn as what they mean, with their source hidden.
+      //  - ==highlight==, :emoji: and a [TOC] paragraph.
+      // The source reappears while the caret is inside it, so it stays editable.
       function inlineStylePlugin() {
         const ISLAND=MoyueProtect.MARK+MoyueProtect.MARK;
         const EMPHASIS=/^(\*\*\*|___|\*\*|__|\*|_)(?=\S)([^\n]*?\S)\1$/;
-        const HIGHLIGHT=/==(?=[^\s=])([^=\n]*?[^\s=])==/g;
+        const HIGHLIGHT=/==(?=[^\s=])([^=\n]*?[^\s=])==/g, EMOJI_NAME=/:([a-z0-9_+-]{1,24}):/g;
+        const MATH=/\$\$[^$\n]+\$\$|\$[^$\n]+\$/g, BREAK=/<br\s*\/?>/gi, COMMENT=/<!--.*?-->/g, FOOTNOTE=/\[\^[^\]\n]+\]/g;
+        const PAIRABLE=new Set('kbd sub sup mark u ins b strong i em del s small code span font center abbr cite q'.split(' '));
         const emphasisClass={'***':'md-strong md-em','___':'md-strong md-em','**':'md-strong','__':'md-strong','*':'md-em','_':'md-em'};
+        const tagClass={kbd:'md-kbd',sub:'md-sub',sup:'md-sup',mark:'md-highlight',u:'md-underline',ins:'md-underline',b:'md-strong',strong:'md-strong',i:'md-em',em:'md-em',del:'md-del',s:'md-del',small:'md-small',code:'md-codeish'};
         const cache=new WeakMap();
+        const emoji=char=>()=>{ const span=document.createElement('span'); span.textContent=char; return span; };
+        // Pieces found in a protected island; offsets are relative to the island text.
+        // Single HTML tags are returned separately: an opening and a closing tag are
+        // separate islands with ordinary text between them, so they are paired per block.
+        const TAG=/<(\/?)([A-Za-z][A-Za-z0-9-]*)(?:\s[^<>\n]*)?>/g;
+        function islandPieces(raw,base) {
+          const pieces=[], tags=[];
+          const taken=(from,to)=>pieces.some(piece=>from<piece.rawTo && to>piece.rawFrom);
+          const add=(from,to,piece)=>{
+            const shift=([a,b])=>[base+from+a,base+from+b];
+            pieces.push({...piece,rawFrom:from,rawTo:to,from:base+from,to:base+to,hide:(piece.hide||[]).map(shift),style:piece.style&&[base+from+piece.style[0],base+from+piece.style[1],piece.style[2]]});
+          };
+          const scan=(pattern,make)=>{
+            pattern.lastIndex=0;
+            for(let match; (match=pattern.exec(raw)); ) if(!taken(match.index,match.index+match[0].length)) add(match.index,match.index+match[0].length,make(match));
+          };
+          const emphasis=EMPHASIS.exec(raw);
+          if(emphasis) {
+            const size=emphasis[1].length;
+            add(0,raw.length,{hide:[[0,size],[raw.length-size,raw.length]],style:[size,raw.length-size,emphasisClass[emphasis[1]]]});
+          } else {
+            scan(MATH,match=>{ const display=match[0].startsWith('$$'), tex=match[0].slice(display?2:1,display?-2:-1);
+              return {hide:[[0,match[0].length]],widget:{key:'math:'+display+tex,build:()=>mathWidget(tex,display)}}; });
+            scan(BREAK,match=>({hide:[[0,match[0].length]],widget:{key:'br',build:()=>document.createElement('br')}}));
+            scan(COMMENT,match=>({hide:[[0,match[0].length]]}));
+            scan(FOOTNOTE,match=>({style:[0,match[0].length,'md-footnote']}));
+            TAG.lastIndex=0;
+            for(let match; (match=TAG.exec(raw)); ) {
+              const from=match.index, to=from+match[0].length, name=match[2].toLowerCase();
+              if(!taken(from,to) && PAIRABLE.has(name) && !match[0].endsWith('/>')) tags.push({closing:match[1]==='/',name,from:base+from,to:base+to});
+            }
+          }
+          return {pieces,tags};
+        }
+        function plainPieces(text,offset) {
+          const pieces=[];
+          if(text.includes('==')) {
+            HIGHLIGHT.lastIndex=0;
+            for(let match; (match=HIGHLIGHT.exec(text)); ) {
+              const from=offset+match.index, to=from+match[0].length;
+              pieces.push({from,to,hide:[[from,from+2],[to-2,to]],style:[from+2,to-2,'md-highlight']});
+            }
+          }
+          if(text.includes(':')) {
+            EMOJI_NAME.lastIndex=0;
+            for(let match; (match=EMOJI_NAME.exec(text)); ) {
+              const char=EMOJI[match[1]]; if(!char) continue;
+              const from=offset+match.index, to=from+match[0].length;
+              pieces.push({from,to,hide:[[from,to]],widget:{key:'emoji:'+match[1],build:emoji(char)}});
+            }
+          }
+          return pieces;
+        }
         // Spans of one text block, relative to its content start.
         function spansOf(block) {
           let spans=cache.get(block); if(spans) return spans;
           spans=[];
+          const islands=[], tags=[];
           block.forEach((child,offset)=>{
             if(!child.isText) return;
-            const end=offset+child.text.length;
             if(child.marks.some(mark=>mark.type.name==='code')) {
-              const match=child.text.startsWith(ISLAND) && EMPHASIS.exec(child.text.slice(2));
-              if(match) { const size=match[1].length; spans.push({from:offset,to:end,island:true,hide:[[offset+2,offset+2+size],[end-size,end]],style:[offset+2+size,end-size,emphasisClass[match[1]]]}); }
-            } else if(child.text.includes('==')) {
-              HIGHLIGHT.lastIndex=0;
-              for(let match; (match=HIGHLIGHT.exec(child.text)); ) {
-                const from=offset+match.index, to=from+match[0].length;
-                spans.push({from,to,hide:[[from,from+2],[to-2,to]],style:[from+2,to-2,'md-highlight']});
-              }
-            }
+              if(!child.text.startsWith(ISLAND)) return;
+              const found=islandPieces(child.text.slice(2),offset+2);
+              const island={from:offset,to:offset+child.text.length,used:found.pieces.length>0};
+              islands.push(island); spans.push(...found.pieces);
+              for(const tag of found.tags) tags.push({...tag,island});
+            } else spans.push(...plainPieces(child.text,offset));
           });
+          // Pair <kbd>..</kbd> style tags; each pair hides its two tags and styles what is between.
+          const open=[];
+          for(const tag of tags) {
+            if(!tag.closing) { open.push(tag); continue; }
+            const at=open.map(item=>item.name).lastIndexOf(tag.name);
+            if(at<0) continue;
+            const start=open[at]; open.length=at;
+            start.island.used=tag.island.used=true;
+            // A tag at the start of its island also owns the two invisible marker characters.
+            const hideFrom=item=>item.from===item.island.from+2 ? item.island.from : item.from;
+            const style=tagClass[tag.name];
+            spans.push({from:hideFrom(start),to:tag.to,hide:[[hideFrom(start),start.to],[hideFrom(tag),tag.to]],style:style?[start.to,hideFrom(tag),style]:null});
+          }
+          for(const island of islands) if(island.used) spans.push({from:island.from,to:island.to,plain:true,island:true});
           cache.set(block,spans); return spans;
         }
-        // The span holding the caret, as "blockStart:index"; its markers stay visible.
+        const isToc=node=>node.type.name==='paragraph' && /^\[toc\]$/i.test(node.textContent.trim());
+        // The span holding the caret, as "blockStart:index"; its source stays visible.
         function activeKey(state) {
           const {$from,from,to}=state.selection;
           if(!$from.parent.isTextblock) return '';
-          const start=$from.start(), index=spansOf($from.parent).findIndex(span=>from>=start+span.from && to<=start+span.to);
+          const start=$from.start();
+          if(isToc($from.parent)) return start+':toc';
+          const index=spansOf($from.parent).findIndex(span=>!span.plain && from>=start+span.from && to<=start+span.to);
           return index<0 ? '' : start+':'+index;
         }
+        function tocWidget(headings) {
+          const box=document.createElement('div'); box.className='md-toc'; box.contentEditable='false';
+          headings.forEach((heading,order)=>{
+            const item=document.createElement('div'); item.className='md-toc-item'; item.textContent=heading.text||'\uff08\u7a7a\u6807\u9898\uff09';
+            item.style.paddingLeft=(heading.level-1)*18+'px'; item.onmousedown=event=>{ event.preventDefault(); scrollToHeading(order); };
+            box.appendChild(item);
+          });
+          if(!headings.length) box.textContent='\uff08\u6587\u6863\u4e2d\u8fd8\u6ca1\u6709\u6807\u9898\uff09';
+          return box;
+        }
         function build(state) {
-          const key=activeKey(state), decorations=[];
+          const key=activeKey(state), decorations=[], headings=[], tocs=[];
           state.doc.descendants((node,position)=>{
             if(node.type.name==='codeBlock') return false;
+            if(node.type.name==='heading') headings.push({level:node.attrs.level,text:node.textContent});
             if(!node.isTextblock) return true;
             const start=position+1;
+            if(isToc(node)) tocs.push({position,size:node.nodeSize,active:key===start+':toc'});
             spansOf(node).forEach((span,index)=>{
               if(span.island) decorations.push(Decoration.inline(start+span.from,start+span.to,{class:'md-island'}));
-              if(key!==start+':'+index) for(const [from,to] of span.hide) decorations.push(Decoration.inline(start+from,start+to,{class:'md-hide'}));
-              decorations.push(Decoration.inline(start+span.style[0],start+span.style[1],{class:span.style[2]}));
+              if(span.plain) return;
+              if(key!==start+':'+index) {
+                for(const [from,to] of span.hide) decorations.push(Decoration.inline(start+from,start+to,{class:'md-hide'}));
+                if(span.widget) decorations.push(Decoration.widget(start+span.to,()=>span.widget.build(),{key:span.widget.key,side:1,marks:[]}));
+              }
+              if(span.style) decorations.push(Decoration.inline(start+span.style[0],start+span.style[1],{class:span.style[2]}));
             });
             return false;
           });
+          const signature=headings.map(heading=>heading.level+heading.text).join('\n');
+          for(const toc of tocs) {
+            if(!toc.active) decorations.push(Decoration.node(toc.position,toc.position+toc.size,{class:'md-toc-source'}));
+            decorations.push(Decoration.widget(toc.position+toc.size,()=>tocWidget(headings),{key:'toc:'+signature,side:-1}));
+          }
           return {key,set:DecorationSet.create(state.doc,decorations)};
         }
         return new Plugin({
@@ -344,7 +524,7 @@
           props:{decorations(state){return this.getState(state).set;}}
         });
       }
-      return {wysiwygPlugins:[()=>mermaidPlugin(),()=>highlightPlugin(),()=>inlineStylePlugin(),()=>new Plugin({
+      return {wysiwygPlugins:[()=>previewPlugin(),()=>highlightPlugin(),()=>inlineStylePlugin(),()=>new Plugin({
         appendTransaction(transactions,_previous,state) {
           if(changing || composing || !view || view.composing || !view.hasFocus()) return null;
           if(!transactions.some(tr=>tr.docChanged || tr.getMeta('markdown-composition-commit'))) return null;
@@ -383,6 +563,7 @@
     const editor = new toastui.Editor({
       el: byId('editor'), height:'100%', initialEditType:'wysiwyg', previewStyle:'tab',
       hideModeSwitch:true, usageStatistics:false, autofocus:false, plugins:[liveMarkdownPlugin],
+      hooks:{addImageBlobHook(blob,callback){ insertImage(blob,callback); }},
       toolbarItems:[['heading','bold','italic','strike'],['hr','quote'],['ul','ol','task'],['table','link','image'],['code','codeblock'],['scrollSync']]
     });
     function baseName(path) { return path ? path.replace(/^.*[\\/]/,'') : '未打开文件'; }
@@ -469,13 +650,7 @@
       headings.forEach((heading,order)=>{
         const b=document.createElement('button'); b.className='outline-item';
         b.textContent=heading.textContent.trim()||'（空标题）'; b.style.paddingLeft=(10+(Number(heading.tagName[1])-1)*14)+'px';
-        b.onclick=()=>{
-          const target=headingElements()[order]; const area=target && scrollParent(target);
-          if(!area) return;
-          const top=Math.max(0,target.getBoundingClientRect().top-area.getBoundingClientRect().top+area.scrollTop-28);
-          area.scrollTop=top; requestAnimationFrame(()=>{ area.scrollTop=top; });
-          setActiveHeading(order);
-        };
+        b.onclick=()=>scrollToHeading(order);
         outlineButtons.push(b); fragment.appendChild(b);
       });
       outline.appendChild(fragment);
@@ -519,14 +694,61 @@
         return fence ? line : line.replace(/^(\s*(?:>\s*)*)\* (?=\S)/,'$1'+bulletMarker+' ');
       }).join('\n');
     }
+    // The editor indents nested list items by 4 spaces.  A file whose nested items line up
+    // with their parent's text ("- a" / "  - b", "1. a" / "   - b") is written back that way.
+    let listIndent='editor';
+    const listItemLine=/^( *)([-*+]|\d+[.)]) /;
+    function detectListIndent(markdown) {
+      let compact=false, inList=false, fence='';
+      for(const line of markdown.split('\n')) {
+        const lead=/^ */.exec(line)[0].length, opener=/^\s*(`{3,}|~{3,})/.exec(line);
+        // Anything inside a list item that is indented by 1-3 (or 5-7) spaces lines up with the marker.
+        if(!fence && inList && lead && lead%4 && line.trim()!=='') compact=true;
+        if(opener) { fence = !fence ? opener[1][0] : (opener[1][0]===fence ? '' : fence); continue; }
+        if(fence || line.trim()==='') continue;
+        if(listItemLine.test(line)) inList=true;
+        else if(!lead) inList=false;
+      }
+      return compact ? 'compact' : 'editor';
+    }
+    function applyListIndent(markdown) {
+      if(listIndent!=='compact') return markdown;
+      const widths=[]; let fence=null;
+      const shift=(line,delta)=>delta>=0 ? ' '.repeat(delta)+line : line.replace(new RegExp('^ {0,'+(-delta)+'}'),'');
+      return markdown.split('\n').map(line=>{
+        if(fence) {
+          const closing=/^\s*(`{3,}|~{3,})\s*$/.exec(line), shifted=shift(line,fence.delta);
+          if(closing && closing[1][0]===fence.char) fence=null;
+          return shifted;
+        }
+        // A lone <br> is how the editor writes the empty paragraph inside an item (see protect.js).
+        if(line.trim()==='' || line.trim()==='<br>' || line.startsWith('>')) return line;
+        const lead=/^ */.exec(line)[0].length, item=listItemLine.exec(line);
+        let indent=lead;
+        if(item) {
+          if(lead%4) return line;
+          const depth=lead/4;
+          if(widths.length>=depth) indent=widths.slice(0,depth).reduce((sum,width)=>sum+width,0);
+          widths.length=Math.min(widths.length,depth); widths[depth]=item[2].length+1;
+        } else if(lead===0) widths.length=0;
+        else if(widths.length) {
+          const level=Math.floor(lead/4);
+          if(widths.length>=level) indent=widths.slice(0,level).reduce((sum,width)=>sum+width,0)+lead%4;
+        }
+        const opener=/^\s*(`{3,}|~{3,})/.exec(line);
+        if(opener) fence={char:opener[1][0],delta:indent-lead};
+        return ' '.repeat(indent)+line.slice(lead);
+      }).join('\n');
+    }
     function loadMarkdown(markdown) {
       bulletMarker=detectBulletMarker(markdown||'');
+      listIndent=detectListIndent(markdown||'');
       protectState=MoyueProtect.protect(markdown||'');
       editor.setMarkdown(protectState.text,false);
     }
     function currentMarkdown() {
       if(loadFailed || loadPending) throw new Error('document is not loaded; refusing to export editor content');
-      return MoyueProtect.restore(applyBulletMarker(editor.getMarkdown()),protectState);
+      return MoyueProtect.restore(applyListIndent(applyBulletMarker(editor.getMarkdown())),protectState);
     }
     function failLoad(error) {
       loadFailed=true; protectState=null;
@@ -611,6 +833,39 @@
       else if(event.key==='Escape') { event.preventDefault(); closeFind(); }
     });
     byId('find-next').onclick=()=>findText(1); byId('find-prev').onclick=()=>findText(-1); byId('find-close').onclick=closeFind;
+    // Pasted or dropped images are written next to the document (<name>.assets\) by the
+    // native side and linked relatively.  An untitled document embeds the image instead.
+    const pendingImages=new Map(); let imageSeq=0;
+    function readAsDataUrl(blob) { return new Promise(resolve=>{ const reader=new FileReader(); reader.onload=()=>resolve(reader.result); reader.readAsDataURL(blob); }); }
+    async function insertImage(blob,callback) {
+      const dataUrl=await readAsDataUrl(blob);
+      if(!documentBase) { callback(dataUrl,'image'); return; }
+      const id=++imageSeq, extension=(String(blob.type).split('/')[1]||'png').replace('jpeg','jpg').replace(/[^a-z0-9]/gi,'')||'png';
+      pendingImages.set(id,{callback,dataUrl});
+      chrome.webview.postMessage('save-image:'+id+':'+extension+':'+dataUrl.slice(dataUrl.indexOf(',')+1));
+    }
+    function imageSaved(id,relativePath) {
+      const pending=pendingImages.get(id); pendingImages.delete(id);
+      if(!pending) return;
+      pending.callback(relativePath ? relativePath.split('/').map(encodeURIComponent).join('/') : pending.dataUrl,'image');
+    }
+    // A missing image shows its alt text in a dashed box instead of leaving a gap.
+    byId('editor').addEventListener('error',event=>{ if(event.target.tagName==='IMG' && event.target.closest('.toastui-editor-ww-container')) event.target.classList.add('img-broken'); },true);
+    byId('editor').addEventListener('load',event=>{ if(event.target.tagName==='IMG' && event.target.closest('.toastui-editor-ww-container')) event.target.classList.remove('img-broken'); },true);
+    // Ctrl+click opens a link (web page, another Markdown file, or a heading in this one).
+    document.addEventListener('mouseover',event=>{ const link=event.target.closest && event.target.closest('a[href]'); if(link && !link.title) link.title='Ctrl+点击打开链接'; });
+    document.addEventListener('click',event=>{
+      if(!event.ctrlKey && !event.metaKey) return;
+      const link=event.target.closest && event.target.closest('a[href]');
+      if(!link) return;
+      event.preventDefault();
+      const href=link.getAttribute('href')||'';
+      if(href.startsWith('#')) {
+        const slug=text=>text.trim().toLowerCase().replace(/\s+/g,'-'), wanted=slug(decodeURIComponent(href.slice(1)));
+        const index=headingElements().findIndex(heading=>slug(heading.textContent)===wanted);
+        if(index>=0) scrollToHeading(index);
+      } else chrome.webview.postMessage('open-link:'+(/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href) ? href : documentBase+href));
+    });
     editor.on('change',notifyChange);
     function setLabel(button,label) { button.title=label; button.setAttribute('aria-label',label); }
     function setSidebar(collapsed) {
@@ -633,7 +888,7 @@
     // commands are routed back to the native side.
     const post=message=>chrome.webview.postMessage(message);
     const ctrlShortcuts={
-      n:()=>post('command:new'), o:()=>post('command:open'), f:openFind, y:()=>editor.exec('redo'),
+      n:()=>post('command:new'), o:()=>post('command:open'), f:openFind, y:()=>editor.exec('redo'), p:()=>post('command:print'),
       s:event=>post(event.shiftKey?'command:save-as':'command:save'),
       '=':()=>post('command:zoom-in'), '+':()=>post('command:zoom-in'),
       '-':()=>post('command:zoom-out'), '_':()=>post('command:zoom-out'), '0':()=>post('command:zoom-reset')
@@ -654,6 +909,20 @@
       jsDirty=false; changeRev=saveRev=0; setHistory(data.history); byId('file').textContent=baseName(data.path);
       if(!loadFailed) byId('state').textContent='就绪';
       renderWelcome(data.welcome); renderOutline(true); finishLoad();
+    }
+    // The rendered document as a standalone HTML page (what is on screen, minus the editor).
+    function exportHtml(title) {
+      const clone=document.querySelector('.toastui-editor-ww-container .ProseMirror').cloneNode(true);
+      clone.removeAttribute('contenteditable'); clone.removeAttribute('class');
+      // Sources whose preview widget is already in the tree, and bookkeeping elements.
+      clone.querySelectorAll('.md-hide,.md-toc-source,.ProseMirror-trailingBreak,.ProseMirror-gapcursor,'+
+        '[data-language="raw-math"],[data-language="raw-html"],[data-language="raw-yaml"],[data-language="raw-ref"],[data-language="raw-note"],[data-language="mermaid"]').forEach(element=>element.remove());
+      clone.querySelectorAll('[contenteditable]').forEach(element=>element.removeAttribute('contenteditable'));
+      clone.querySelectorAll('img').forEach(image=>{ const source=image.getAttribute('src')||''; if(documentBase && source.startsWith(documentBase)) image.setAttribute('src',source.slice(documentBase.length)); });
+      const css=[...document.styleSheets].map(sheet=>{ try { return [...sheet.cssRules].map(rule=>rule.cssText).join('\n'); } catch(error) { return ''; } }).join('\n');
+      const escape=text=>text.replace(/&/g,'&amp;').replace(/</g,'&lt;');
+      return '<!doctype html>\n<html lang="zh-CN"><head><meta charset="utf-8"><title>'+escape(title||'')+'</title><style>'+css+
+        '\nhtml,body{height:auto!important;overflow:auto!important;margin:0;background:#fff}.toastui-editor-contents{max-width:900px;margin:0 auto}</style></head><body><div class="toastui-editor-contents">'+clone.innerHTML+'</div></body></html>';
     }
     window.Moyue={
       undo(){ editor.exec('undo'); },
@@ -678,6 +947,8 @@
       // Edits typed while the save was in flight must stay "dirty".
       markSaved(){ if(changeRev===saveRev) { jsDirty=false; byId('state').textContent='已保存'; } else chrome.webview.postMessage('dirty'); },
       getMarkdownForSave(){ const markdown=currentMarkdown(); saveRev=changeRev; return markdown; },
+      imageSaved,
+      exportHtml,
       find(){ openFind(); },
       toggleOutline(){ toggleSidebar(); },
       focus(){ editor.focus(); }

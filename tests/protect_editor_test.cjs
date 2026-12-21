@@ -4,27 +4,14 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const {chromium} = require(process.env.PLAYWRIGHT_PACKAGE || 'playwright');
+const {openEditor} = require('./harness.cjs');
 
 const squash = s => s.replace(/\r\n/g, '\n').replace(/\n{2,}/g, '\n\n').replace(/\s+$/, '');
 
 (async () => {
   const root = process.env.WEB_ASSET_ROOT || path.resolve(__dirname, '../assets/web');
-  const browser = await chromium.launch({headless:true, executablePath:process.env.CHROMIUM_PATH});
+  const {browser, page, errors} = await openEditor({viewport:{width:1200,height:800}});
   try {
-    const page = await browser.newPage({viewport:{width:1200,height:800}});
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    await page.addInitScript(() => {window.chrome = {webview:{postMessage(message){(window.messages ||= []).push(message);}}};});
-    await page.route('https://moyue.local/**', route => {
-      const name = new URL(route.request().url()).pathname.slice(1) || 'index.html';
-      const file = path.join(root, name);
-      if (!fs.existsSync(file)) return route.fulfill({status:404, body:''});
-      return route.fulfill({body:fs.readFileSync(file),
-        contentType:name.endsWith('.html')?'text/html':name.endsWith('.css')?'text/css':'application/javascript'});
-    });
-    await page.goto('https://moyue.local/index.html');
-    await page.waitForFunction(() => window.Moyue);
     const pass = text => console.log('PASS: ' + text);
     const load = md => page.evaluate(markdown => { Moyue.setDocument({path:'x.md', markdown, base:'https://document.local/', history:[]}); return Moyue.getMarkdown(); }, md);
 
@@ -58,7 +45,10 @@ const squash = s => s.replace(/\r\n/g, '\n').replace(/\n{2,}/g, '\n\n').replace(
     const doc = '---\ntitle: 标题\n---\n\n# 标题\n\n正文 <kbd>K</kbd> 结尾\n\n<div>\nraw\n</div>\n';
     await load(doc);
     assert.equal(await page.locator('.toastui-editor-ww-container .ProseMirror h1').textContent(), '标题');
-    assert.ok(await page.locator('.toastui-editor-ww-container .ProseMirror').innerText().then(t => t.includes('title: 标题') && t.includes('<kbd>')));
+    const editorBody = page.locator('.toastui-editor-ww-container .ProseMirror');
+    assert.ok(await editorBody.innerText().then(t => t.includes('title: 标题')));
+    assert.ok(await editorBody.textContent().then(t => t.includes('<kbd>')));
+    assert.deepEqual(await editorBody.locator('.md-kbd').allTextContents(), ['K']);
     await page.locator('.toastui-editor-ww-container .ProseMirror p').first().click();
     await page.keyboard.press('End');
     await page.keyboard.type('追加');

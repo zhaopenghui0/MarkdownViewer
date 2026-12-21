@@ -81,7 +81,10 @@ template <typename T> using Com = std::unique_ptr<T, ComRelease>;
 template <typename T> const IID& InterfaceId();
 #define MOYUE_INTERFACE_ID(Type) template <> const IID& InterfaceId<Type>() { return IID_##Type; }
 MOYUE_INTERFACE_ID(ICoreWebView2_3)
+MOYUE_INTERFACE_ID(ICoreWebView2_7)
 MOYUE_INTERFACE_ID(ICoreWebView2_11)
+MOYUE_INTERFACE_ID(ICoreWebView2_16)
+MOYUE_INTERFACE_ID(ICoreWebView2PrintToPdfCompletedHandler)
 MOYUE_INTERFACE_ID(ICoreWebView2Settings3)
 MOYUE_INTERFACE_ID(ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler)
 MOYUE_INTERFACE_ID(ICoreWebView2CreateCoreWebView2ControllerCompletedHandler)
@@ -546,6 +549,12 @@ public:
                 UpdateTitle();
             }
             markdown_.clear(); markdown_.shrink_to_fit();
+        } else if (message.rfind(L"open-link:", 0) == 0) {
+            // Ctrl+click on a link in the document.
+            const std::wstring uri = message.substr(std::size(L"open-link:") - 1);
+            if (!OpenMarkdownUri(uri) && !IsInternalUri(uri)) OpenExternal(uri);
+        } else if (message.rfind(L"save-image:", 0) == 0) {
+            SaveImage(message.substr(std::size(L"save-image:") - 1));
         } else if (message.rfind(history, 0) == 0) {
             // History is rendered in the local WebView UI, but native code
             // remains responsible for reading and opening the chosen path.
@@ -557,6 +566,7 @@ public:
             else if (action == L"save-as") Save(true);
             else if (action == L"open") OpenDialog();
             else if (action == L"new") NewDocument();
+            else if (action == L"print") PrintDocument();
             else if (action == L"zoom-in") Zoom(0.1);
             else if (action == L"zoom-out") Zoom(-0.1);
             else if (action == L"zoom-reset") Zoom(0.0);
@@ -621,6 +631,9 @@ public:
         case IDM_SELECT_ALL: Execute(L"document.execCommand('selectAll');"); break;
         case IDM_FIND: Execute(L"window.Moyue.find();"); break;
         case IDM_FORMAT_CODE: Execute(L"chrome.webview.postMessage('format-code:'+window.Moyue.getMarkdown());"); break;
+        case IDM_PRINT: PrintDocument(); break;
+        case IDM_EXPORT_PDF: ExportPdf(); break;
+        case IDM_EXPORT_HTML: ExportHtml(); break;
         case IDM_TOGGLE_OUTLINE: Execute(L"window.Moyue.toggleOutline();"); break;
         case IDM_ZOOM_IN: Zoom(0.1); break;
         case IDM_ZOOM_OUT: Zoom(-0.1); break;
@@ -677,6 +690,10 @@ private:
         AppendMenuW(file, MF_STRING, IDM_SAVE, L"保存(&S)\tCtrl+S");
         AppendMenuW(file, MF_STRING, IDM_SAVE_AS, L"另存为(&A)\tCtrl+Shift+S");
         AppendMenuW(file, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(file, MF_STRING, IDM_EXPORT_HTML, L"导出为 HTML(&H)…");
+        AppendMenuW(file, MF_STRING, IDM_EXPORT_PDF, L"导出为 PDF(&D)…");
+        AppendMenuW(file, MF_STRING, IDM_PRINT, L"打印(&P)…\tCtrl+P");
+        AppendMenuW(file, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(file, MF_STRING, IDM_EXIT, L"退出(&X)");
         HMENU edit = CreatePopupMenu();
         AppendMenuW(edit, MF_STRING, IDM_UNDO, L"撤销\tCtrl+Z");
@@ -722,6 +739,97 @@ private:
     }
 
     void Execute(const std::wstring& script) { if (webview_) webview_->ExecuteScript(script.c_str(), nullptr); }
+
+    // ---- printing and export ---------------------------------------------------
+    // Save dialog for an export; empty when cancelled.
+    std::wstring ExportTarget(const wchar_t* filter, const wchar_t* extension) {
+        std::vector<wchar_t> target(32768, L'\0');
+        std::wstring stem = path_.empty() ? std::wstring(L"未命名") : FileName(path_);
+        const size_t dot = stem.find_last_of(L'.');
+        if (dot != std::wstring::npos) stem.resize(dot);
+        wcsncpy_s(target.data(), target.size(), (stem + L"." + extension).c_str(), _TRUNCATE);
+        OPENFILENAMEW dialog{}; dialog.lStructSize = sizeof(dialog); dialog.hwndOwner = hwnd_;
+        dialog.lpstrFilter = filter; dialog.lpstrFile = target.data(); dialog.nMaxFile = static_cast<DWORD>(target.size());
+        dialog.lpstrDefExt = extension; dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+        if (!path_.empty()) { static std::wstring initial; initial = ParentDirectory(path_); dialog.lpstrInitialDir = initial.c_str(); }
+        return GetSaveFileNameW(&dialog) ? std::wstring(target.data()) : std::wstring();
+    }
+
+    void PrintDocument() {
+        if (auto webview16 = Query<ICoreWebView2_16>(webview_)) webview16->ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER);
+        else MessageBoxW(hwnd_, L"当前 WebView2 运行时不支持打印，请更新 Microsoft Edge WebView2 Runtime。", kAppName, MB_ICONINFORMATION);
+    }
+
+    void ExportPdf() {
+        auto webview7 = Query<ICoreWebView2_7>(webview_);
+        if (!webview7) { MessageBoxW(hwnd_, L"当前 WebView2 运行时不支持导出 PDF。", kAppName, MB_ICONINFORMATION); return; }
+        const std::wstring target = ExportTarget(L"PDF 文件 (*.pdf)\0*.pdf\0", L"pdf");
+        if (target.empty()) return;
+        auto handler = MakeCallback<ICoreWebView2PrintToPdfCompletedHandler, HRESULT, BOOL>(
+            [this](HRESULT hr, BOOL ok) {
+                if (FAILED(hr) || !ok) MessageBoxW(hwnd_, L"导出 PDF 失败。", kAppName, MB_ICONERROR);
+                return S_OK;
+            });
+        webview7->PrintToPdf(target.c_str(), nullptr, handler.get());
+    }
+
+    void ExportHtml() {
+        if (!webview_) return;
+        const std::wstring target = ExportTarget(L"HTML 文件 (*.html)\0*.html\0", L"html");
+        if (target.empty()) return;
+        auto handler = MakeCallback<ICoreWebView2ExecuteScriptCompletedHandler, HRESULT, LPCWSTR>(
+            [this, target](HRESULT hr, LPCWSTR json) {
+                if (FAILED(hr) || !json || json[0] != L'"' || !WriteTextFile(target, DecodeJsonString(json), false, false))
+                    MessageBoxW(hwnd_, L"导出 HTML 失败。", kAppName, MB_ICONERROR);
+                return S_OK;
+            });
+        const std::wstring title = path_.empty() ? std::wstring(kAppName) : FileName(path_);
+        webview_->ExecuteScript((L"window.Moyue.exportHtml(" + JsonString(title) + L")").c_str(), handler.get());
+    }
+
+    // A pasted or dropped image arrives as "<id>:<extension>:<base64>".  It is stored in
+    // <document>.assets\ next to the document and reported back as a relative path.
+    static bool DecodeBase64(const std::wstring& text, std::string& bytes) {
+        auto value = [](wchar_t c) -> int {
+            if (c >= L'A' && c <= L'Z') return c - L'A';
+            if (c >= L'a' && c <= L'z') return c - L'a' + 26;
+            if (c >= L'0' && c <= L'9') return c - L'0' + 52;
+            return c == L'+' ? 62 : c == L'/' ? 63 : -1;
+        };
+        unsigned buffer = 0; int bits = 0;
+        for (wchar_t c : text) {
+            if (c == L'=') break;
+            const int v = value(c);
+            if (v < 0) return false;
+            buffer = (buffer << 6) | static_cast<unsigned>(v); bits += 6;
+            if (bits >= 8) { bits -= 8; bytes += static_cast<char>((buffer >> bits) & 0xFF); }
+        }
+        return !bytes.empty();
+    }
+    void SaveImage(const std::wstring& payload) {
+        const size_t first = payload.find(L':'), second = first == std::wstring::npos ? first : payload.find(L':', first + 1);
+        if (second == std::wstring::npos) return;
+        const std::wstring id = payload.substr(0, first);
+        auto reply = [&](const std::wstring& argument) { Execute(L"window.Moyue.imageSaved(" + id + L"," + argument + L");"); };
+        std::wstring extension = payload.substr(first + 1, second - first - 1);
+        static const wchar_t* allowed[] = {L"png", L"jpg", L"gif", L"webp", L"bmp"};
+        if (std::none_of(std::begin(allowed), std::end(allowed), [&](const wchar_t* item) { return extension == item; })) extension = L"png";
+        std::string bytes;
+        if (path_.empty() || !DecodeBase64(payload.substr(second + 1), bytes)) { reply(L"null"); return; }
+        std::wstring stem = FileName(path_);
+        if (const size_t dot = stem.find_last_of(L'.'); dot != std::wstring::npos) stem.resize(dot);
+        const std::wstring folderName = stem + L".assets", folder = ParentDirectory(path_) + L"\\" + folderName;
+        EnsureDirectory(folder);
+        SYSTEMTIME now{}; GetLocalTime(&now);
+        wchar_t stamp[32]{};
+        swprintf_s(stamp, L"%04u%02u%02u-%02u%02u%02u", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
+        const std::wstring name = std::wstring(L"image-") + stamp + L"-" + id + L"." + extension;
+        std::ofstream file((folder + L"\\" + name).c_str(), std::ios::binary | std::ios::trunc);
+        if (!file) { reply(L"null"); return; }
+        file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        file.close();
+        reply(JsonString(folderName + L"/" + name));
+    }
 
     // File > Paste cannot use execCommand('paste'), which WebView2 blocks.
     // Give the page focus and send the ordinary Ctrl+V keystroke instead.
@@ -854,6 +962,12 @@ private:
         if (loaded.legacyEncoding &&
             MessageBoxW(hwnd_, L"该文件不是 UTF-8 编码，已按 GB18030 解码。\n保存时会转换为 UTF-8。是否继续打开？",
                         kAppName, MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+        // The editor parses the whole document at once; a very large file freezes the window for a while.
+        if (loaded.text.size() > 1000000) {
+            const std::wstring prompt = L"文件较大（约 " + std::to_wstring(loaded.text.size() / 1000000 + 1) +
+                L" MB），载入可能需要数十秒，期间窗口会暂时无响应。是否继续？";
+            if (MessageBoxW(hwnd_, prompt.c_str(), kAppName, MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+        }
         path_ = path;
         markdown_ = std::move(loaded.text);
         hadBom_ = loaded.bom; crlf_ = loaded.crlf;

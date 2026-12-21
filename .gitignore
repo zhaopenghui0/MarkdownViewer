@@ -4,9 +4,7 @@
 __pycache__/
 *.pyc
 
-# Local rollback snapshots and scratch documents
-/versions/
-/title-edit-copy.md
+# Previous icon revision kept locally
 /assets/moyue-icon-previous.png
 /src/moyue-previous.ico
 
@@ -35,3 +33,6 @@ __pycache__/
 
 # Intermediate objects
 /build/
+
+# Test dependencies
+/node_modules/

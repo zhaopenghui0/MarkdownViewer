@@ -1,33 +1,11 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { chromium } = require(process.env.PLAYWRIGHT_PACKAGE || 'playwright');
+const {openEditor} = require('./harness.cjs');
 
 (async () => {
-  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH });
-  const page = await browser.newPage();
-  page.setDefaultTimeout(3000);
-  const errors = [];
-  page.on('pageerror', error => errors.push(error.message));
-  const root = process.env.WEB_ASSET_ROOT || path.resolve(__dirname, '../assets/web');
-  await page.route('https://moyue.local/**', async route => {
-    const name = new URL(route.request().url()).pathname.slice(1) || 'index.html';
-    if(!fs.existsSync(path.join(root,name))) { await route.fulfill({status:404,body:''}); return; }
-    let body = fs.readFileSync(path.join(root, name));
-    if (name === 'index.html') {
-      body = body.toString().replace('<script src="toastui-editor-all.min.js"></script>', `<script src="toastui-editor-all.min.js"></script><script>
-        window.chrome = {webview:{postMessage(message){(window.messages ||= []).push(message);}}};
-        toastui.Editor = class extends toastui.Editor {
-          constructor(options) { super(options); window.testEditor = this; }
-        };
-      </script>`);
-    }
-    await route.fulfill({ body, contentType: name.endsWith('.html') ? 'text/html' : name.endsWith('.css') ? 'text/css' : 'application/javascript' });
-  });
-  await page.route('https://document.local/**', route=>route.fulfill({status:404,body:''}));
+  const {browser, page, errors} = await openEditor({timeout:3000, exposeEditor:true});
   try {
-    await page.goto('https://moyue.local/index.html');
-    await page.waitForFunction(() => window.Moyue);
     const surface = page.locator('.toastui-editor-ww-container .ProseMirror');
     async function reset(markdown = '') {
       // Match the native shell payload. Omitting base used to hide a load-time

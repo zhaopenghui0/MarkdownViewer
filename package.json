@@ -1,0 +1,13 @@
+{
+  "name": "moyue-markdown",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Browser-level tests for the MoYue Markdown editor (the application itself is built with build.ps1).",
+  "scripts": {
+    "test": "node tests/run-all.cjs",
+    "test:native": "node tests/run-all.cjs --native"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.0"
+  }
+}
