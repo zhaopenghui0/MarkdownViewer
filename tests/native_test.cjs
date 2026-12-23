@@ -143,9 +143,10 @@ const powershell = script => spawnSync('powershell', ['-NoProfile', '-Command', 
     pass('window state and theme are saved on exit');
 
     // Second launch: "Yes" on unsaved prompt saves before closing, and >500 KB offers read-only preview.
+    await sleep(1000);
     const bigDoc = path.join(work, 'big.md');
     fs.writeFileSync(bigDoc, '# 大文件\n\n' + '内容行 '.repeat(140000) + '\n', 'utf8');
-    const port2 = 9300 + Math.floor(Math.random() * 500);
+    const port2 = port + 1;
     const app2 = spawn(exe, [bigDoc], {env:{...process.env, MOYUE_DATA_DIR:path.join(work, 'data'),
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:`--remote-debugging-port=${port2}`}, stdio:'ignore'});
     const pressDialogFor = (pid, pattern) => powershell(`Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes;
@@ -164,12 +165,14 @@ const powershell = script => spawnSync('powershell', ['-NoProfile', '-Command', 
       }
       const page2 = await until(() => browser2.contexts().flatMap(c => c.pages()).find(p => p.url().includes('moyue.local')), 'second editor page');
       await page2.waitForFunction(() => document.getElementById('app').classList.contains('readonly') && document.getElementById('readonly-body').textContent.includes('大文件'), null, {timeout:15000});
-      pass('large file (>500 KB) opens in lightweight read-only preview');
+      await page2.waitForFunction(() => document.documentElement.dataset.theme === 'dark', null, {timeout:5000});
+      pass('large file (>500 KB) opens in lightweight read-only preview and restores dark theme');
       const saveTarget = path.join(work, 'other.md');
       await browser2.close(); browser2 = null;
       spawnSync('taskkill', ['/PID', String(app2.pid), '/T', '/F']);
+      await sleep(1000);
       // Clean save-on-close check on a small file.
-      const port3 = 9300 + Math.floor(Math.random() * 500);
+      const port3 = port + 2;
       const app3 = spawn(exe, [saveTarget], {env:{...process.env, MOYUE_DATA_DIR:path.join(work, 'data'),
         WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:`--remote-debugging-port=${port3}`}, stdio:'ignore'});
       let browser3;
