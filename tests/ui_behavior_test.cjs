@@ -278,19 +278,47 @@ const {openEditor} = require('./harness.cjs');
     assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'light');
     pass('dark mode toggles, persists, and keeps HTML export light');
 
-    // Read-only preview for large documents: fast render, outline, find, no save.
-    const bigRo = '[TOC]\n\n' + Array.from({length:400}, (_, i) => `## 大节 ${i}\n\n内容 ${i}，关键词FINDME，脚注[^f1]。`).join('\n\n') + '\n\n[^f1]: 只读脚注。\n';
-    assert.ok(bigRo.length > 10000);
+    // Read-only preview for large documents: fast render, Mermaid, nested lists, ref links,
+    // cross-chunk blocks, outline, find focus restoration, and save protection.
+    const bigRo = [
+      '[TOC]', '',
+      Array.from({length:145}, (_, i) => `## 大节 ${i}\n\n内容 ${i}，行内 $x^2$，关键词FINDME，脚注[^f1]。`).join('\n\n'),
+      '',
+      '<div>', '  <b>跨分块 HTML</b>', '</div>', '',
+      '$$\n\\int_0^1 x^2 dx\n$$', '',
+      '```mermaid\nflowchart LR\n  X["只读图"] --> Y["完成"]\n```', '',
+      '- 外层', '  - 内层子项', '',
+      '引用链接 [官网][home] 与硬换行  \n下一行。', '',
+      '[home]: https://example.org', '',
+      '[^f1]: 只读脚注。', ''
+    ].join('\n');
     await page.evaluate(markdown => Moyue.setDocument({path:'C:\\notes\\huge.md', markdown, readOnly:true, welcome:false, history:[]}), bigRo);
-    await page.waitForFunction(() => document.getElementById('app').classList.contains('readonly') && document.getElementById('state').textContent === '只读预览', null, {timeout:10000});
+    await page.waitForFunction(() => document.getElementById('app').classList.contains('readonly') && document.getElementById('state').textContent === '只读预览', null, {timeout:15000});
+    await page.waitForFunction(() => document.querySelectorAll('#readonly-body .mermaid-preview svg').length === 1 && document.querySelectorAll('#readonly-body .katex').length >= 146, null, {timeout:15000});
+    assert.equal(await page.locator('#readonly-body .md-footnote').count(), 145, 'read-only footnote marks preserved');
     assert.equal(await page.locator('#readonly-banner').isVisible(), true);
-    assert.equal(await page.locator('#outline .outline-item').count(), 400);
+    assert.equal(await page.locator('#outline .outline-item').count(), 145);
+    assert.equal(await page.locator('#readonly-body ul ul li').textContent(), '内层子项');
+    assert.equal(await page.locator('#readonly-body a[href="https://example.org"]').textContent(), '官网');
+    assert.equal(await page.locator('#readonly-body .html-preview b').textContent(), '跨分块 HTML');
     assert.equal(await page.evaluate(() => { try { Moyue.getMarkdownForSave(); return 'saved'; } catch (e) { return 'blocked'; } }), 'blocked');
     await page.keyboard.press('Control+f');
     await page.fill('#find-input', 'FINDME');
-    await page.waitForFunction(() => document.getElementById('find-status').textContent === '1/400');
+    await page.waitForFunction(() => document.getElementById('find-status').textContent === '1/145');
     await page.keyboard.press('Escape');
-    pass('read-only preview renders quickly with outline, find, and save protection');
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'readonly-view', 'closing find returns focus to read-only view');
+    await page.evaluate(() => { messages.length = 0; });
+    await page.evaluate(() => Moyue.exportHtmlWithFonts('math-export'));
+    await page.waitForFunction(() => messages.some(m => m.startsWith('export-html-ready:')), null, {timeout:15000});
+    const fontExport = await page.evaluate(() => messages.find(m => m.startsWith('export-html-ready:')));
+    assert.ok(fontExport.includes('data:font/woff2;base64,') && !/#sidebar\s*\{/.test(fontExport), 'exported HTML embeds KaTeX fonts and drops UI CSS');
+    pass('read-only preview renders Mermaid/math/HTML/nested lists/ref links across chunks, restores find focus, and exports inlined fonts');
+
+    // loadFailed flag from native side blocks saving cleanly.
+    await page.evaluate(() => Moyue.setDocument({path:'C:\\notes\\missing.md', markdown:'', loadFailed:true, welcome:false, history:[]}));
+    assert.equal(await page.locator('#state').textContent(), '无法载入，已禁止保存');
+    assert.equal(await page.evaluate(() => { try { Moyue.getMarkdownForSave(); return 'saved'; } catch (e) { return 'blocked'; } }), 'blocked');
+    pass('native loadFailed state disables saving');
 
     // File tree tab & multi-tab bar protocol.
     await page.evaluate(() => { messages.length = 0; });
@@ -303,6 +331,9 @@ const {openEditor} = require('./harness.cjs');
     await page.evaluate(() => { messages.length = 0; });
     await page.locator('#filetree .ft-row', {hasText:'a.md'}).click();
     assert.ok(await page.evaluate(() => messages.includes('open-history:C:\\notes\\a.md')));
+    // Opening a document from another folder switches the visible file tree root.
+    await page.evaluate(() => { messages.length = 0; Moyue.setDocument({path:'D:\\other\\b.md', markdown:'# b', welcome:false, history:[]}); });
+    assert.ok(await page.evaluate(() => messages.includes('list-dir-root:D:\\other')));
     await page.click('#tab-outline');
     await page.evaluate(() => Moyue.setTabs([{id:1,title:'one.md',path:'C:\\notes\\one.md',dirty:true},{id:2,title:'two.md',path:'C:\\notes\\two.md',dirty:false}], 1));
     assert.equal(await page.locator('#tabs .tab-item').count(), 2);

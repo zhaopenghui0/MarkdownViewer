@@ -5,7 +5,7 @@ $projectRoot = $PSScriptRoot
 
 $compilerPath = Get-Compiler $Compiler
 $env:Path = (Split-Path -Parent $compilerPath) + ";" + $env:Path
-$testDirectory = Join-Path $projectRoot "dist\tests"
+$testDirectory = Join-Path $projectRoot "build\tests"
 New-Item -ItemType Directory -Path $testDirectory -Force | Out-Null
 
 # The formatter is plain C++ with no Windows UI dependencies.

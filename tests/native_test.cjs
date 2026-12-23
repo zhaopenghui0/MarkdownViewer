@@ -10,7 +10,7 @@ const path = require('node:path');
 const {spawn, spawnSync} = require('node:child_process');
 const {loadPlaywright} = require('./harness.cjs');
 
-const exe = path.resolve(__dirname, '../dist/MoYueMarkdown.exe');
+const exe = process.env.MOYUE_EXE ? path.resolve(process.env.MOYUE_EXE) : path.resolve(__dirname, '../dist/MoYueMarkdown.exe');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const until = async (condition, what, timeout = 15000) => {
   const deadline = Date.now() + timeout;
@@ -89,7 +89,20 @@ const powershell = script => spawnSync('powershell', ['-NoProfile', '-Command', 
     await until(() => /other\.md/.test(title()), 'the linked file to open');
     await page.waitForFunction(() => document.querySelector('.toastui-editor-ww-container .ProseMirror h1')?.textContent === '另一个文件');
     assert.equal(await page.locator('#tabs .tab-item').count(), 2, 'opening a linked file opens a second tab');
-    pass('Ctrl+click on a relative .md link opens that file in a second tab');
+    // A ".." link back to the same file must focus the existing tab instead of opening a duplicate.
+    const subDir = path.join(work, 'sub'); fs.mkdirSync(subDir);
+    const parentLink = path.join(subDir, 'back.md');
+    fs.writeFileSync(parentLink, '[回上层](../other.md)\n');
+    await page.evaluate(p => chrome.webview.postMessage('open-history:' + p), parentLink);
+    await until(() => /back\.md/.test(title()), 'sub/back.md to open');
+    await page.locator('.toastui-editor-ww-container .ProseMirror a', {hasText:'回上层'}).click({modifiers:['Control']});
+    await until(() => /other\.md/.test(title()), 'parent link to focus existing other.md tab');
+    assert.equal(await page.locator('#tabs .tab-item').count(), 3, 'normalized ../ path must not create a duplicate tab');
+    await page.locator('#tabs .tab-close').nth(2).click();
+    await until(() => !/back\.md/.test(title()), 'back.md closed');
+    await page.locator('#tabs .tab-item', {hasText:'other.md'}).click();
+    await until(() => /other\.md/.test(title()), 'other.md focused');
+    pass('Ctrl+click on relative and ../ .md links opens or deduplicates tabs');
 
     // Switching back and forth keeps unsaved edits in the background tab.
     await page.locator('.toastui-editor-ww-container .ProseMirror h1').click();

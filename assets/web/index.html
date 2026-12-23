@@ -248,7 +248,7 @@
       <div id="header"><button id="toggle" title="收起大纲" aria-label="收起大纲"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="toggle-chevron" d="m14.5 5.5-6.5 6.5 6.5 6.5"/></svg></button><button id="format-toggle" title="展开格式工具" aria-label="展开格式工具"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8h14M5 12h14M5 16h14"/></svg></button><div id="history-wrap"><button id="history-toggle" title="历史文件" aria-label="历史文件"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 5v4h4M12 8v4l3 2"/></svg><span>历史</span></button><div id="history-menu" role="menu"></div></div><span id="file">未打开文件</span><button id="theme-toggle" type="button" title="切换深色模式" aria-label="切换深色模式"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="theme-icon" d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg></button><span id="state">就绪</span></div>
       <div id="editor-wrap">
         <div id="editor"></div>
-        <div id="readonly-view" class="toastui-editor-contents"><div id="readonly-banner"><span>只读预览模式（大文件快速打开）</span><button id="readonly-edit" type="button">切换为编辑模式</button></div><div id="readonly-body"></div></div>
+        <div id="readonly-view" class="toastui-editor-contents" tabindex="-1"><div id="readonly-banner"><span>只读预览模式（大文件快速打开）</span><button id="readonly-edit" type="button">切换为编辑模式</button></div><div id="readonly-body"></div></div>
         <div id="welcome"><div class="welcome-card"><h1>墨阅 Markdown</h1><p>轻量的本地 Markdown 编辑器</p><div class="welcome-actions"><button id="welcome-new" type="button">新建文档</button><button id="welcome-open" type="button">打开文件…</button></div><div id="welcome-recent"></div><p class="welcome-tip">Ctrl+N 新建 · Ctrl+O 打开 · Ctrl+S 保存 · Ctrl+F 查找<br>也可以把 .md 文件拖进窗口</p></div></div>
         <div id="findbar"><input id="find-input" type="text" placeholder="查找" spellcheck="false"><span id="find-status"></span><button id="find-prev" type="button" title="上一个 (Shift+Enter)">↑</button><button id="find-next" type="button" title="下一个 (Enter)">↓</button><button id="find-close" type="button" title="关闭 (Esc)">×</button></div>
       </div>
@@ -277,22 +277,24 @@
       return mermaidPromise;
     }
     async function renderMermaid(source,box) {
+      box.dataset.mermaidSource=source;
+      const interactive=!readOnlyMode;
       const id='mm'+(++mermaidSeq);
       try {
         const api=await loadMermaid(); const {svg}=await api.render(id,source);
         const recovered=mermaidErrors.delete(source);
         mermaidCache.set(source,svg); if(mermaidCache.size>30) mermaidCache.delete(mermaidCache.keys().next().value);
-        box.className='mermaid-preview md-preview-interactive'+(box.classList.contains('md-preview-solo')?' md-preview-solo':''); box.innerHTML=svg;
-        if(recovered) previewRefresh();
+        box.className='mermaid-preview'+(interactive?' md-preview-interactive':'')+(box.classList.contains('md-preview-solo')?' md-preview-solo':''); box.innerHTML=svg;
+        if(recovered && interactive) previewRefresh();
       } catch(error) {
         const leftover=document.getElementById('d'+id); if(leftover) leftover.remove();
         const failed=!mermaidErrors.has(source); mermaidErrors.add(source);
-        box.className='mermaid-preview error md-preview-interactive'; box.textContent='Mermaid 图表语法错误：'+String((error&&error.message)||error).split('\n')[0];
-        if(failed) previewRefresh();
+        box.className='mermaid-preview error'+(interactive?' md-preview-interactive':''); box.textContent='Mermaid 图表语法错误：'+String((error&&error.message)||error).split('\n')[0];
+        if(failed && interactive) previewRefresh();
       }
     }
     function mermaidWidget(source) {
-      const box=document.createElement('div'); box.contentEditable='false';
+      const box=document.createElement('div'); box.contentEditable='false'; box.dataset.mermaidSource=source;
       const cached=mermaidCache.get(source);
       if(cached) { box.className='mermaid-preview'; box.innerHTML=cached; return box; }
       box.className='mermaid-preview pending'; box.textContent='正在渲染图表…';
@@ -1086,7 +1088,7 @@
     function showMatch() {
       const status=byId('find-status');
       if(!findRanges.length) { status.textContent=findInput.value?'无结果':''; clearFindHighlight(); return; }
-      const range=findRanges[findIndex]; status.textContent=(findIndex+1)+'/'+findRanges.length; status.style.color='#7a8393';
+      const range=findRanges[findIndex]; status.textContent=(findIndex+1)+'/'+findRanges.length; status.style.color='var(--muted)';
       if(window.CSS && CSS.highlights && window.Highlight) {
         CSS.highlights.set('find-all',new Highlight(...findRanges)); CSS.highlights.set('find-current',new Highlight(range));
       }
@@ -1099,12 +1101,13 @@
     function findText(step) {
       collectMatches(findInput.value);
       findIndex=findRanges.length ? (step===0 ? Math.max(0,Math.min(findIndex,findRanges.length-1)) : (findIndex+step+findRanges.length)%findRanges.length) : -1;
-      byId('find-status').style.color='#c15b31'; showMatch();
+      byId('find-status').style.color='var(--code-ink)'; showMatch();
     }
     function closeFind() {
       findBar.classList.remove('show'); byId('find-status').textContent=''; clearFindHighlight();
       const range=findRanges[findIndex]; findRanges=[]; findIndex=-1;
-      editor.focus();
+      if(readOnlyMode) byId('readonly-view').focus({preventScroll:true});
+      else editor.focus();
       // Let the editor finish restoring its own caret first, then select the match.
       if(range) setTimeout(()=>{ if(range.startContainer.isConnected) { const selection=window.getSelection(); selection.removeAllRanges(); selection.addRange(range); } },30);
     }
@@ -1163,6 +1166,22 @@
       if(/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(value)) return value;
       return documentBase ? documentBase+value.split('/').map(encodeSegment).join('/') : value;
     }
+    let readOnlyRefs=new Map();
+    function collectReadOnlyRefs(lines) {
+      const refs=new Map(); let fenceCh='', fenceLen=0;
+      for(const line of lines) {
+        const m=/^ {0,3}(`{3,}|~{3,})/.exec(line);
+        if(m) {
+          if(!fenceLen) { fenceCh=m[1][0]; fenceLen=m[1].length; }
+          else if(m[1][0]===fenceCh && m[1].length>=fenceLen) fenceLen=0;
+          continue;
+        }
+        if(fenceLen) continue;
+        const r=/^ {0,3}\[(?!\^)([^\]\n]+)\]:\s*(\S+)/.exec(line);
+        if(r) refs.set(r[1].trim().replace(/\s+/g,' ').toLowerCase(),r[2].replace(/^<|>$/g,''));
+      }
+      return refs;
+    }
     function renderInlineHtml(text) {
       const placeholders=[];
       const hold=html=>{ const id='\u0000'+(placeholders.length)+'\u0000'; placeholders.push(html); return id; };
@@ -1176,6 +1195,11 @@
       out=out.replace(/<\/(kbd|sub|sup|mark|u|ins|b|strong|i|em|del|s|small|code)>/gi,m=>hold(m));
       out=out.replace(/!\[([^\]]*)\]\((?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\)/g,(_,alt,a,b)=>hold('<img alt="'+escapeHtml(alt)+'" src="'+escapeHtml(safeUrl(a||b))+'">'));
       out=out.replace(/\[([^\]\n]+)\]\((?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\)/g,(_,label,a,b)=>hold('<a href="'+escapeHtml(safeUrl(a||b))+'">'+escapeHtml(label)+'</a>'));
+      out=out.replace(/(!?)\[([^\]\n]+)\]\[([^\]\n]*)\]/g,(whole,bang,label,ref)=>{
+        const key=(ref||label).trim().replace(/\s+/g,' ').toLowerCase(), url=readOnlyRefs.get(key);
+        if(!url) return whole;
+        return hold(bang ? '<img alt="'+escapeHtml(label)+'" src="'+escapeHtml(safeUrl(url))+'">' : '<a href="'+escapeHtml(safeUrl(url))+'">'+escapeHtml(label)+'</a>');
+      });
       out=out.replace(/\[\^([^\]\n]+)\]/g,(_,id)=>hold('<span class="md-footnote" data-footnote="'+escapeHtml(id)+'">[^'+escapeHtml(id)+']</span>'));
       out=escapeHtml(out);
       out=out.replace(/==(?=[^\s=])([^=\n]*?[^\s=])==/g,'<mark class="md-highlight">$1</mark>');
@@ -1185,7 +1209,7 @@
       out=out.replace(/:([a-z0-9_+-]{1,24}):/g,(all,name)=>EMOJI[name]||all);
       out=out.replace(/\u0000(\d+)\u0000/g,(_,index)=>{
         const val=placeholders[Number(index)];
-        if(val.startsWith('<') && /^<\/?(kbd|sub|sup|mark|u|ins|b|strong|i|em|del|s|small|code|br)/i.test(val)) {
+        if(!val.includes('class="md-') && /^<\/?(kbd|sub|sup|mark|u|ins|b|strong|i|em|del|s|small|code|br)\b/i.test(val)) {
           const name=/^<\/?([a-z]+)/i.exec(val)[1].toLowerCase();
           const cls={kbd:'md-kbd',sub:'md-sub',sup:'md-sup',mark:'md-highlight',u:'md-underline',ins:'md-underline',del:'md-del',s:'md-del',small:'md-small',code:'md-codeish'}[name];
           if(name==='br') return '<br>';
@@ -1201,15 +1225,18 @@
         const line=lines[i];
         if(line.trim()==='') { i++; continue; }
         let match;
-        if((match=/^\s*(`{3,}|~{3,})([\w+-]*)/.exec(line))) {
+        if((match=/^ {0,3}(`{3,}|~{3,})([\w+-]*)/.exec(line))) {
           const ch=match[1][0], len=match[1].length, lang=match[2], codeLines=[]; i++;
           while(i<end) {
-            const close=/^\s*(`{3,}|~{3,})\s*$/.exec(lines[i]);
+            const close=/^ {0,3}(`{3,}|~{3,})\s*$/.exec(lines[i]);
             if(close && close[1][0]===ch && close[1].length>=len) { i++; break; }
             codeLines.push(lines[i]); i++;
           }
           const src=codeLines.join('\n');
-          html.push('<pre data-language="'+escapeHtml(lang)+'"><code class="language-'+escapeHtml(lang)+'">'+highlightCodeHtml(src,lang)+'</code></pre>');
+          if(lang.toLowerCase()==='mermaid' && src.trim())
+            html.push('<div class="mermaid-preview pending" data-mermaid-source="'+escapeHtml(src)+'">正在渲染图表…</div>');
+          else
+            html.push('<pre data-language="'+escapeHtml(lang)+'"><code class="language-'+escapeHtml(lang)+'">'+highlightCodeHtml(src,lang)+'</code></pre>');
           continue;
         }
         if(/^\s*\$\$/.test(line)) {
@@ -1224,6 +1251,7 @@
         }
         if(/^\s*(?:[-*_]\s*){3,}$/.test(line)) { html.push('<hr>'); i++; continue; }
         if(/^\s*\[toc\]\s*$/i.test(line)) { html.push('<div class="md-toc" data-ro-toc="1"></div>'); i++; continue; }
+        if(/^ {0,3}\[(?!\^)[^\]\n]+\]:\s*\S/.test(line)) { i++; continue; }
         if((match=/^\s*\[\^([^\]\n]+)\]:\s*(.*)$/.exec(line))) {
           const id=match[1], body=[match[2]]; i++;
           while(i<end && /^(?: {4}|\t)/.test(lines[i])) { body.push(lines[i].trim()); i++; }
@@ -1242,15 +1270,23 @@
           while(i<end && /^\s*>\s?/.test(lines[i])) { quoteLines.push(lines[i].replace(/^\s*>\s?/,'')); i++; }
           html.push('<blockquote>'+renderReadOnlyBlockHtml(quoteLines,0,quoteLines.length)+'</blockquote>'); continue;
         }
-        if(/^\s*(?:[-*+]|\d+[.)])\s+/.test(line)) {
-          const ordered=/^\s*\d+[.)]\s+/.test(line), tag=ordered?'ol':'ul', items=[];
-          while(i<end && /^\s*(?:[-*+]|\d+[.)])\s+/.test(lines[i])) {
-            const raw=lines[i].replace(/^\s*(?:[-*+]|\d+[.)])\s+/,'');
+        if(/^( *)([-*+]|\d+[.)])\s+/.test(line)) {
+          const stack=[]; let out='';
+          while(i<end && (match=/^( *)([-*+]|\d+[.)])\s+(.*)$/.exec(lines[i]))) {
+            const indent=match[1].length, tag=/^\d/.test(match[2])?'ol':'ul', raw=match[3];
+            while(stack.length && indent<stack[stack.length-1].indent) out+='</li></'+stack.pop().tag+'>';
+            if(!stack.length || indent>stack[stack.length-1].indent) {
+              stack.push({indent,tag}); out+='<'+tag+'>';
+            } else {
+              if(stack[stack.length-1].tag!==tag) { out+='</li></'+stack.pop().tag+'><'+tag+'>'; stack.push({indent,tag}); }
+              else out+='</li>';
+            }
             const task=/^\[([ xX])\]\s+(.*)$/.exec(raw);
-            items.push(task ? '<li class="task-list-item"><input type="checkbox" disabled'+(task[1].toLowerCase()==='x'?' checked':'')+'> '+renderInlineHtml(task[2])+'</li>' : '<li>'+renderInlineHtml(raw)+'</li>');
+            out+=task ? '<li class="task-list-item"><input type="checkbox" disabled'+(task[1].toLowerCase()==='x'?' checked':'')+'> '+renderInlineHtml(task[2]) : '<li>'+renderInlineHtml(raw);
             i++;
           }
-          html.push('<'+tag+'>'+items.join('')+'</'+tag+'>'); continue;
+          while(stack.length) out+='</li></'+stack.pop().tag+'>';
+          html.push(out); continue;
         }
         if(/^\s*<(?:div|details|table|figure|p|center|section|blockquote|hr)\b/i.test(line)) {
           const rawLines=[line]; i++;
@@ -1261,17 +1297,21 @@
           html.push('<div class="html-preview">'+tmp.innerHTML+'</div>'); continue;
         }
         const para=[];
-        while(i<end && lines[i].trim()!=='' && !/^\s*(?:#{1,6}\s|`{3,}|~{3,}|>\s?|(?:[-*+]|\d+[.)])\s+|\$\$|\[toc\]\s*$|\[\^[^\]\n]+\]:|(?:[-*_]\s*){3,}$)/i.test(lines[i])) {
+        while(i<end && lines[i].trim()!=='' && !/^\s*(?:#{1,6}\s|`{3,}|~{3,}|>\s?|(?:[-*+]|\d+[.)])\s+|\$\$|\[toc\]\s*$|\[\^[^\]\n]+\]:|\[[^\]\n]+\]:\s*\S|(?:[-*_]\s*){3,}$)/i.test(lines[i])) {
           if(lines[i].includes('|') && i+1<end && lines[i+1].includes('-') && tableSeparatorLine.test(lines[i+1])) break;
           para.push(lines[i]); i++;
         }
-        html.push('<p>'+para.map(renderInlineHtml).join('<br>')+'</p>');
+        if(!para.length) { i++; continue; }
+        const joined=para.map((p,idx)=>idx<para.length-1 ? renderInlineHtml(p.replace(/(?: {2,}|\\)$/,'')).concat(/(?: {2,}|\\)$/.test(p)?'<br>':' ') : renderInlineHtml(p)).join('');
+        html.push('<p>'+joined+'</p>');
       }
       return html.join('\n');
     }
     function hydrateReadOnlyExtras(container) {
       const mathNodes=container.querySelectorAll('[data-tex]');
       if(mathNodes.length) mathNodes.forEach(node=>renderMath(node,node.dataset.tex,node.dataset.display==='1'));
+      const mermaidNodes=container.querySelectorAll('[data-mermaid-source]');
+      if(mermaidNodes.length) mermaidNodes.forEach(node=>renderMermaid(node.dataset.mermaidSource,node));
       const tocs=container.querySelectorAll('[data-ro-toc]');
       if(tocs.length) {
         const headings=headingElements();
@@ -1290,29 +1330,51 @@
       byId('app').classList.add('readonly');
       const body=byId('readonly-body'); body.textContent='';
       const lines=readOnlyMarkdown.replace(/\r\n/g,'\n').split('\n');
+      readOnlyRefs=collectReadOnlyRefs(lines);
       const CHUNK=300; let cursor=0;
+      const safeEnd=from=>{
+        let end=Math.min(lines.length,from+CHUNK);
+        let fenceCh='', fenceLen=0, inMath=false, inHtml=false;
+        for(let k=from; k<end; k++) {
+          const line=lines[k], fm=/^ {0,3}(`{3,}|~{3,})/.exec(line);
+          if(fm) {
+            if(!fenceLen) { fenceCh=fm[1][0]; fenceLen=fm[1].length; }
+            else if(fm[1][0]===fenceCh && fm[1].length>=fenceLen && /^\s*$/.test(line.slice(fm[0].length))) fenceLen=0;
+            continue;
+          }
+          if(fenceLen) continue;
+          if(/^\s*\$\$/.test(line) && !/^\s*\$\$.+\$\$\s*$/.test(line)) { inMath=!inMath; continue; }
+          if(inMath) continue;
+          if(line.trim()==='') inHtml=false;
+          else if(/^\s*<(?:div|details|table|figure|p|center|section|blockquote)\b/i.test(line)) inHtml=true;
+        }
+        while(end<lines.length) {
+          const line=lines[end];
+          if(fenceLen) {
+            const close=/^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
+            end++; if(close && close[1][0]===fenceCh && close[1].length>=fenceLen) fenceLen=0;
+          } else if(inMath) {
+            const isEnd=/\$\$\s*$/.test(line); end++; if(isEnd) inMath=false;
+          } else if(inHtml) {
+            if(line.trim()==='') inHtml=false; else end++;
+          } else if(line.trim()!=='' && (line.includes('|') || /^\s*>/.test(line))) {
+            end++;
+          } else break;
+        }
+        return end;
+      };
       const step=()=>{
         if(seq!==readOnlySeq) return;
-        let end=Math.min(lines.length,cursor+CHUNK);
-        // Avoid splitting inside a fenced code block across chunks.
-        let inFence=false, fenceCh='';
-        for(let k=cursor; k<end; k++) {
-          const m=/^\s*(`{3,}|~{3,})/.exec(lines[k]);
-          if(m) { if(!inFence) { inFence=true; fenceCh=m[1][0]; } else if(m[1][0]===fenceCh) inFence=false; }
-        }
-        while(inFence && end<lines.length) {
-          const m=/^\s*(`{3,}|~{3,})\s*$/.exec(lines[end]);
-          end++; if(m && m[1][0]===fenceCh) break;
-        }
+        const end=safeEnd(cursor);
         const wrapper=document.createElement('div');
         wrapper.innerHTML=renderReadOnlyBlockHtml(lines,cursor,end);
         body.appendChild(wrapper); cursor=end;
-        if(cursor===end && end===lines.length) {
+        if(cursor>=lines.length) {
           hydrateReadOnlyExtras(body); patchImages(); renderOutline(true);
           byId('state').textContent='只读预览';
           if(scrollTop>0) byId('readonly-view').scrollTop=scrollTop;
         } else {
-          if(cursor===CHUNK || (cursor<=CHUNK*2 && scrollTop===0)) { renderOutline(true); byId('state').textContent='只读载入中… '+Math.round(cursor/lines.length*100)+'%'; }
+          if(cursor<=CHUNK*2) { renderOutline(true); byId('state').textContent='只读载入中… '+Math.round(cursor/lines.length*100)+'%'; }
           requestAnimationFrame(step);
         }
       };
@@ -1347,7 +1409,7 @@
       if(mermaidApi) {
         mermaidApi.initialize({startOnLoad:false,securityLevel:'strict',theme:currentTheme==='dark'?'dark':'default',fontFamily:'"Microsoft YaHei","Segoe UI",sans-serif'});
         document.querySelectorAll('.mermaid-preview').forEach(box=>{
-          const code=box.previousElementSibling && box.previousElementSibling.textContent;
+          const code=box.dataset.mermaidSource;
           if(code && box.querySelector('svg')) renderMermaid(code,box);
         });
       }
@@ -1485,7 +1547,7 @@
       let handler=null;
       if(event.key==='Escape') { if(findBar.classList.contains('show')) handler=closeFind; }
       else if(event.ctrlKey && event.key==='Tab') { handler=()=>post(event.shiftKey?'command:prev-tab':'command:next-tab'); }
-      else if(event.ctrlKey && event.altKey) { if(key==='l') handler=()=>post('format-code:'+currentMarkdown()); }
+      else if(event.ctrlKey && event.altKey) { if(key==='l' && !readOnlyMode && !loadFailed) handler=()=>post('format-code:'+currentMarkdown()); }
       else if(event.ctrlKey && !((key==='n' || key==='f') && event.shiftKey)) handler=ctrlShortcuts[key];
       if(!handler) return;
       event.preventDefault(); handler(event);
@@ -1512,6 +1574,14 @@
         changing=false;
         return;
       }
+      if(data.loadFailed) {
+        readOnlyMode=false; readOnlyMarkdown=''; loadFailed=true; protectState=null;
+        byId('app').classList.remove('readonly'); byId('readonly-body').textContent='';
+        try { editor.setMarkdown('',false); } catch(ignored) {}
+        byId('state').textContent='无法载入，已禁止保存';
+        renderWelcome(false); renderTabs(data.tabs,data.activeTabId); renderOutline(true);
+        changing=false; return;
+      }
       readOnlyMode=false; readOnlyMarkdown='';
       byId('app').classList.remove('readonly'); byId('readonly-body').textContent='';
       try { loadMarkdown(data.markdown); }
@@ -1519,12 +1589,36 @@
       previewCollapse();
       if(!loadFailed) byId('state').textContent=jsDirty?'已修改':'就绪';
       renderWelcome(data.welcome); renderTabs(data.tabs,data.activeTabId); renderOutline(true);
-      if(byId('sidebar').classList.contains('show-files') && currentDocPath) renderFileTree();
+      if(byId('sidebar').classList.contains('show-files') && currentDocPath) {
+        const docDir=parentDirPath(currentDocPath), norm=s=>String(s||'').replace(/[\\/]+$/,'').toLowerCase();
+        if(!treeRoot || (norm(docDir)!==norm(treeRoot) && !norm(docDir).startsWith(norm(treeRoot)+'\\')))
+          chrome.webview.postMessage('list-dir-root:'+docDir);
+        else renderFileTree();
+      }
       finishLoad();
       if(data.scrollTop>0) setTimeout(()=>setScrollTop(data.scrollTop),20);
     }
     // The rendered document as a standalone HTML page (what is on screen, minus the editor).
-    function exportHtml(title) {
+    const UI_CSS_RULE=/(?:#sidebar|#tabbar|#tabs|#header|#welcome|#findbar|#readonly-banner|\.toastui-editor-toolbar|\.toastui-editor-popup|\[data-theme="dark"\])/;
+    function filterExportRules(rules) {
+      const out=[];
+      for(const rule of rules) {
+        if(rule.cssRules && rule.media) {
+          const inner=filterExportRules(rule.cssRules);
+          if(inner.length) out.push('@media '+rule.media.mediaText+' {'+inner.join('\n')+'}');
+        } else if(!UI_CSS_RULE.test(rule.cssText.split('{')[0])) {
+          out.push(rule.cssText);
+        }
+      }
+      return out;
+    }
+    function collectExportCss() {
+      return [...document.styleSheets].map(sheet=>{
+        try { return filterExportRules(sheet.cssRules).join('\n'); }
+        catch(error) { return ''; }
+      }).join('\n');
+    }
+    function buildExportHtml(title,css) {
       const sourceNode=readOnlyMode ? byId('readonly-body') : document.querySelector('.toastui-editor-ww-container .ProseMirror');
       const clone=sourceNode.cloneNode(true);
       clone.removeAttribute('contenteditable'); clone.removeAttribute('class');
@@ -1533,10 +1627,28 @@
         '[data-language="raw-math"],[data-language="raw-html"],[data-language="raw-yaml"],[data-language="raw-ref"],[data-language="raw-note"],[data-language="mermaid"]').forEach(element=>element.remove());
       clone.querySelectorAll('[contenteditable]').forEach(element=>element.removeAttribute('contenteditable'));
       clone.querySelectorAll('img').forEach(image=>{ const source=image.getAttribute('src')||''; if(documentBase && source.startsWith(documentBase)) image.setAttribute('src',source.slice(documentBase.length)); });
-      const css=[...document.styleSheets].map(sheet=>{ try { return [...sheet.cssRules].map(rule=>rule.cssText).join('\n'); } catch(error) { return ''; } }).join('\n');
       const escape=text=>text.replace(/&/g,'&amp;').replace(/</g,'&lt;');
       return '<!doctype html>\n<html lang="zh-CN"><head><meta charset="utf-8"><title>'+escape(title||'')+'</title><style>'+css+
         '\nhtml,body{height:auto!important;overflow:auto!important;margin:0;background:#fff;color:#252a34}.toastui-editor-contents{max-width:900px;margin:0 auto}</style></head><body><div class="toastui-editor-contents">'+clone.innerHTML+'</div></body></html>';
+    }
+    function exportHtml(title) { return buildExportHtml(title,collectExportCss()); }
+    async function exportHtmlWithFonts(title) {
+      let css=collectExportCss();
+      const sourceNode=readOnlyMode ? byId('readonly-body') : document.querySelector('.toastui-editor-ww-container .ProseMirror');
+      if(sourceNode && sourceNode.querySelector('.katex')) {
+        const matches=[...css.matchAll(/url\(["']?(?:https:\/\/moyue\.local\/katex\/)?(fonts\/[^)"']+\.woff2)["']?\)/g)];
+        const urls=[...new Set(matches.map(m=>m[1]))];
+        for(const rel of urls) {
+          try {
+            const response=await fetch('katex/'+rel); if(!response.ok) continue;
+            const buffer=new Uint8Array(await response.arrayBuffer());
+            let bin=''; for(let i=0; i<buffer.length; i+=8192) bin+=String.fromCharCode(...buffer.subarray(i,i+8192));
+            const dataUrl='url("data:font/woff2;base64,'+btoa(bin)+'")';
+            css=css.replace(new RegExp('url\\(["\']?(?:https://moyue\\.local/katex/)?'+rel.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'["\']?\\)','g'),dataUrl);
+          } catch(ignored) {}
+        }
+      }
+      chrome.webview.postMessage('export-html-ready:'+buildExportHtml(title,css));
     }
     window.Moyue={
       undo(){ editor.exec('undo'); },
@@ -1560,7 +1672,11 @@
         openDocument(data);
       },
       setMarkdown(markdown){
-        if(readOnlyMode) { exitReadOnly(); }
+        if(readOnlyMode) {
+          readOnlySeq++; readOnlyMode=false; readOnlyMarkdown='';
+          byId('app').classList.remove('readonly'); byId('readonly-body').textContent='';
+          chrome.webview.postMessage('exit-readonly');
+        }
         changing=true; loadFailed=false;
         try { loadMarkdown(markdown); } catch(error) { failLoad(error); }
         jsDirty=true; changeRev++; if(!loadFailed) byId('state').textContent='已修改';
@@ -1572,6 +1688,7 @@
       getMarkdownForSave(){ if(readOnlyMode) throw new Error('read-only preview cannot be saved'); const markdown=currentMarkdown(); saveRev=changeRev; return markdown; },
       imageSaved,
       exportHtml,
+      exportHtmlWithFonts,
       find(){ openFind(); },
       toggleOutline(){ toggleSidebar(); },
       focus(){ editor.focus(); }

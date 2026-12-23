@@ -54,6 +54,7 @@ if ($LASTEXITCODE -ne 0) { throw "Link failed" }
 # subsequent build creates dist\web\web and the running application keeps
 # loading the stale dist\web\index.html.
 $webDestination = Join-Path $outputRoot "web"
+if (Test-Path -LiteralPath $webDestination) { Remove-Item -LiteralPath $webDestination -Recurse -Force }
 New-Item -ItemType Directory -Path $webDestination -Force | Out-Null
 Copy-Item -Path (Join-Path $projectRoot "assets\web\*") -Destination $webDestination -Recurse -Force
 
