@@ -188,8 +188,15 @@
     .toastui-editor-contents code:has(> .md-island) { background:none; padding:0; border-radius:0; color:inherit; font:inherit; }
     /* Raw islands: source the editor cannot render, kept verbatim (see protect.js). */
     .toastui-editor-contents [data-language^="raw-"] pre, .toastui-editor-contents pre[data-language^="raw-"] { background:var(--raw-bg); border-color:var(--raw-border); }
+    .md-preview-source-hidden { display:none !important; }
     .toastui-editor-contents img { display:block; max-width:100%; height:auto; margin:1em auto; }
-    .mermaid-preview { margin:-.35em 0 1.2em; padding:14px 16px; overflow:auto; text-align:center; border:1px solid var(--line); border-radius:10px; background:var(--bg); user-select:none; }
+    .mermaid-preview { position:relative; margin:-.35em 0 1.2em; padding:14px 16px; overflow:auto; text-align:center; border:1px solid var(--line); border-radius:8px; background:var(--bg); user-select:none; transition:border-color .15s ease, background-color .15s ease; }
+    .md-preview-interactive { cursor:pointer; }
+    .mermaid-preview.md-preview-interactive:not(.error) { border-color:transparent; }
+    .html-preview.md-preview-interactive { position:relative; border:1px solid transparent; border-radius:6px; transition:border-color .15s ease; }
+    .md-preview-solo { margin:.6em 0 1.2em; }
+    .mermaid-preview.md-preview-interactive:not(.error):hover, .html-preview.md-preview-interactive:hover { border-color:var(--line); }
+    .md-preview-solo:not(.error):hover::after { content:"点击编辑"; position:absolute; top:6px; right:8px; padding:1px 7px; border-radius:4px; background:var(--btn-hover); color:var(--muted); font:12px/1.5 "Segoe UI","Microsoft YaHei",sans-serif; pointer-events:none; }
     .mermaid-preview svg { max-width:100%; height:auto; }
     .mermaid-preview.pending { color:var(--muted); font-size:13px; }
     .mermaid-preview.error { color:var(--code-ink); font-size:13px; text-align:left; white-space:pre-wrap; background:var(--err-bg); border-color:var(--err-border); }
@@ -224,7 +231,8 @@
       html,body,#app,#main,#editor-wrap,#editor,#readonly-view,#readonly-body,.toastui-editor-defaultUI,.toastui-editor-main,.toastui-editor-main-container,.toastui-editor-ww-container,.toastui-editor-ww-container>*,.toastui-editor-contents { display:block !important; height:auto !important; max-height:none !important; overflow:visible !important; position:static !important; }
       #app.readonly #editor { display:none !important; }
       .toastui-editor-contents,#readonly-body { padding:0 !important; }
-      .md-hide,.md-toc-source { display:none !important; }
+      .md-hide,.md-toc-source,.md-preview-source-hidden,.md-preview-interactive::after { display:none !important; }
+      .mermaid-preview,.html-preview { border-color:transparent !important; }
       pre,table,img,.mermaid-preview,.html-preview,blockquote { break-inside:avoid; }
     }
     @media (max-width:760px) { #sidebar { width:190px; flex-basis:190px; } .toastui-editor-contents,#readonly-body { width:100%; padding:28px 24px 60px; } }
@@ -257,7 +265,8 @@
     let documentBase = '', changing = false, timer = 0;
     // Mermaid is large (2.6 MB), so it is loaded the first time a ```mermaid block
     // is shown.  Documents without diagrams never pay for it.
-    let currentTheme='light', mermaidPromise=null, mermaidApi=null, mermaidSeq=0; const mermaidCache=new Map();
+    let currentTheme='light', mermaidPromise=null, mermaidApi=null, mermaidSeq=0; const mermaidCache=new Map(), mermaidErrors=new Set();
+    let previewRefresh=()=>{}, previewCollapse=()=>{};
     function loadMermaid() {
       if(!mermaidPromise) mermaidPromise=new Promise((resolve,reject)=>{
         const script=document.createElement('script'); script.src='mermaid.min.js';
@@ -273,11 +282,15 @@
       const id='mm'+(++mermaidSeq);
       try {
         const api=await loadMermaid(); const {svg}=await api.render(id,source);
+        const recovered=mermaidErrors.delete(source);
         mermaidCache.set(source,svg); if(mermaidCache.size>30) mermaidCache.delete(mermaidCache.keys().next().value);
-        box.className='mermaid-preview'; box.innerHTML=svg;
+        box.className='mermaid-preview md-preview-interactive'+(box.classList.contains('md-preview-solo')?' md-preview-solo':''); box.innerHTML=svg;
+        if(recovered) previewRefresh();
       } catch(error) {
         const leftover=document.getElementById('d'+id); if(leftover) leftover.remove();
-        box.className='mermaid-preview error'; box.textContent='Mermaid 图表语法错误：'+String((error&&error.message)||error).split('\n')[0];
+        const failed=!mermaidErrors.has(source); mermaidErrors.add(source);
+        box.className='mermaid-preview error md-preview-interactive'; box.textContent='Mermaid 图表语法错误：'+String((error&&error.message)||error).split('\n')[0];
+        if(failed) previewRefresh();
       }
     }
     function mermaidWidget(source) {
@@ -450,21 +463,82 @@
       }
       // Previews are widget decorations under a block, never part of the document:
       // Mermaid diagrams, display math and raw HTML (kept verbatim by protect.js).
+      // Typora-style: source is hidden until the user clicks the preview, moves the
+      // caret into it, or a Mermaid diagram has a syntax error.
       const previews={mermaid:mermaidWidget,'raw-math':mathBlockWidget,'raw-html':htmlBlockWidget,'raw-note':noteReturnWidget};
+      const collapsiblePreviews=new Set(['mermaid','raw-math','raw-html']);
       function previewPlugin() {
-        const build=doc=>{
-          const widgets=[];
-          doc.forEach((node,offset)=>{
+        let previewView=null, editorFocused=false;
+        previewRefresh=()=>{ if(previewView && !previewView.isDestroyed) previewView.dispatch(previewView.state.tr.setMeta('preview-refresh',true)); };
+        previewCollapse=()=>{ editorFocused=false; if(previewView && !previewView.isDestroyed) previewView.dispatch(previewView.state.tr.setMeta('preview-refresh',true)); };
+        const isCollapsible=node=>node.type.name==='codeBlock' && collapsiblePreviews.has(String(node.attrs.language||'').trim().toLowerCase());
+        const activeBlockPos=state=>{
+          if(!editorFocused) return -1;
+          const {$from}=state.selection;
+          return isCollapsible($from.parent) ? $from.before() : -1;
+        };
+        const stateKey=state=>activeBlockPos(state)+'|'+(editorFocused?'1':'0')+'|'+[...mermaidErrors].join('\0');
+        const focusPreviewBlock=pos=>{
+          if(!previewView || previewView.isDestroyed) return;
+          const {state}=previewView, node=state.doc.nodeAt(pos);
+          if(!node) return;
+          editorFocused=true;
+          previewView.dispatch(state.tr.setSelection(TextSelection.create(state.doc,pos+1)).scrollIntoView());
+          previewView.focus();
+        };
+        const build=state=>{
+          const active=activeBlockPos(state), decorations=[];
+          state.doc.forEach((node,offset)=>{
             if(node.type.name!=='codeBlock') return;
             const language=String(node.attrs.language||'').trim().toLowerCase(), render=previews[language];
-            if(render && node.textContent.trim()) {
-              const source=node.textContent;
-              widgets.push(Decoration.widget(offset+node.nodeSize,()=>render(source),{key:language+':'+source,side:1}));
-            }
+            if(!render || !node.textContent.trim()) return;
+            const source=node.textContent, collapsible=collapsiblePreviews.has(language);
+            const hasError=language==='mermaid' && mermaidErrors.has(source);
+            const collapsed=collapsible && offset!==active && !hasError;
+            if(collapsed) decorations.push(Decoration.node(offset,offset+node.nodeSize,{class:'md-preview-source-hidden'}));
+            decorations.push(Decoration.widget(offset+node.nodeSize,(_view,getPos)=>{
+              const box=render(source);
+              if(collapsible) {
+                box.classList.add('md-preview-interactive');
+                if(collapsed && !hasError) box.classList.add('md-preview-solo');
+                box.title='点击编辑源码';
+                box.onmousedown=event=>{
+                  if(event.button!==0) return;
+                  if(language==='raw-html' && (event.ctrlKey || event.metaKey) && event.target.closest('a[href]')) return;
+                  if(language==='raw-html' && event.target.closest('summary')) return;
+                  event.preventDefault(); event.stopPropagation();
+                  const end=typeof getPos==='function' ? getPos() : -1;
+                  if(end<0 || !previewView || previewView.isDestroyed) return;
+                  const $end=previewView.state.doc.resolve(end);
+                  const blockPos=$end.nodeBefore ? end-$end.nodeBefore.nodeSize : -1;
+                  if(blockPos>=0) focusPreviewBlock(blockPos);
+                };
+              }
+              return box;
+            },{key:language+':'+(collapsed?'c':'e')+':'+source,side:1}));
           });
-          return DecorationSet.create(doc,widgets);
+          return {key:stateKey(state),set:DecorationSet.create(state.doc,decorations)};
         };
-        return decorationPlugin(build);
+        return new Plugin({
+          state:{init:(_,state)=>build(state),apply:(tr,old,_previous,state)=>(tr.docChanged || tr.getMeta('preview-refresh') || stateKey(state)!==old.key) ? build(state) : old},
+          props:{
+            decorations(state){return this.getState(state).set;},
+            handleKeyDown(currentView,event) {
+              if(event.key==='Escape' && !findBar.classList.contains('show') && activeBlockPos(currentView.state)>=0) {
+                event.preventDefault(); editorFocused=false; currentView.dom.blur(); previewRefresh(); return true;
+              }
+              return false;
+            },
+            handleDOMEvents:{
+              focus(){ if(!editorFocused) { editorFocused=true; previewRefresh(); } return false; },
+              blur(currentView){
+                setTimeout(()=>{ if(previewView && !previewView.isDestroyed && !currentView.hasFocus() && editorFocused) { editorFocused=false; previewRefresh(); } },0);
+                return false;
+              }
+            }
+          },
+          view(currentView){ previewView=currentView; return {destroy(){ if(previewView===currentView) previewView=null; }}; }
+        });
       }
       // Syntax colours for fenced code (Prism tokenizer, decorations only: the
       // document and the saved Markdown are untouched).  Tokens are cached per
@@ -1445,6 +1519,7 @@
       byId('app').classList.remove('readonly'); byId('readonly-body').textContent='';
       try { loadMarkdown(data.markdown); }
       catch(error) { failLoad(error); }
+      previewCollapse();
       if(!loadFailed) byId('state').textContent=jsDirty?'已修改':'就绪';
       renderWelcome(data.welcome); renderTabs(data.tabs,data.activeTabId); renderOutline(true);
       if(byId('sidebar').classList.contains('show-files') && currentDocPath) renderFileTree();

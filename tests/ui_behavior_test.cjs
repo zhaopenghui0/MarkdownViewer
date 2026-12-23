@@ -101,15 +101,20 @@ const {openEditor} = require('./harness.cjs');
     assert.equal(await page.evaluate(() => localStorage.getItem('moyue.sidebar')), 'collapsed');
     await page.evaluate(() => Moyue.toggleOutline());
 
-    // Mermaid: loaded lazily, rendered under the block, errors shown inline,
-    // and the widget never leaks into the saved Markdown.
+    // Mermaid: loaded lazily, rendered with source hidden until clicked/focused,
+    // syntax errors stay expanded, and the widget never leaks into the saved Markdown.
     assert.equal(await page.evaluate(() => !!window.mermaid), false, 'mermaid must not load for ordinary documents');
     const diagram = '```mermaid\nflowchart TD\n  A["开始"] --> B["结束"]\n```\n\n```mermaid\nflowchart TD\n  A -->\n  ((((\n```\n';
     await page.evaluate(markdown => Moyue.setDocument({path:'C:\\notes\\diagram.md', markdown, welcome:false, history:[]}), diagram);
     await page.waitForFunction(() => document.querySelectorAll('.mermaid-preview svg').length === 1 && document.querySelectorAll('.mermaid-preview.error').length === 1, null, {timeout:30000});
     assert.match(await page.locator('.mermaid-preview svg').first().textContent(), /开始/);
     assert.equal(await page.evaluate(() => Moyue.getMarkdown().trim()), diagram.trim(), 'diagram widget must not change the Markdown');
-    await page.locator('.toastui-editor-ww-container .ProseMirror pre').first().click();
+    // Valid diagram source starts hidden; broken diagram source stays visible.
+    const blockDisplays = await page.evaluate(() => [...document.querySelectorAll('.toastui-editor-ww-container .toastui-editor-ww-code-block[data-language="mermaid"]')].map(el => getComputedStyle(el).display));
+    assert.deepEqual(blockDisplays, ['none', 'block']);
+    // Clicking the preview expands the source for editing; Escape collapses it again.
+    await page.locator('.mermaid-preview').first().click();
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('.toastui-editor-ww-container .toastui-editor-ww-code-block[data-language="mermaid"]')).display !== 'none');
     await page.evaluate(() => {
       const code = document.querySelector('.toastui-editor-ww-container .ProseMirror pre code') || document.querySelector('.toastui-editor-ww-container .ProseMirror pre');
       const range = document.createRange(); range.selectNodeContents(code); range.collapse(false);
@@ -118,7 +123,9 @@ const {openEditor} = require('./harness.cjs');
     await page.waitForTimeout(100);
     await page.keyboard.type('\n  B --> C["新增节点"]');
     await page.waitForFunction(() => /新增节点/.test(document.querySelector('.mermaid-preview svg')?.textContent || ''), null, {timeout:15000});
-    pass('mermaid: lazy load, diagram preview, inline error, live update, Markdown unchanged');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('.toastui-editor-ww-container .toastui-editor-ww-code-block[data-language="mermaid"]')).display === 'none');
+    pass('mermaid: lazy load, hidden source until clicked, inline error expanded, live update, Escape collapses');
 
     // Code blocks: syntax colours are decorations only; the language tag shows on hover.
     await page.evaluate(markdown => Moyue.setDocument({path:'C:\\notes\\code.md', markdown, welcome:false, history:[]}),
@@ -198,6 +205,8 @@ const {openEditor} = require('./harness.cjs');
     assert.equal(await page.locator('.md-footnote').count(), 1);
     assert.equal(await page.locator('.html-preview b').textContent(), '居中');
     assert.equal(await page.locator('.html-preview script').count(), 0, 'scripts never reach the preview');
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.toastui-editor-ww-container .toastui-editor-ww-code-block[data-language="raw-math"]')).display), 'none', 'display math source starts hidden');
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.toastui-editor-ww-container .toastui-editor-ww-code-block[data-language="raw-html"]')).display), 'none', 'raw html source starts hidden');
     assert.equal(await page.evaluate(() => window.hacked), undefined);
     assert.equal(await page.evaluate(() => Moyue.getMarkdown().trim()), rich.trim(), 'rendering must not change the Markdown');
     assert.equal(await page.evaluate(() => /\$5 和 \$10/.test(document.querySelector('.toastui-editor-ww-container .ProseMirror').textContent)), true, 'prices stay text');
