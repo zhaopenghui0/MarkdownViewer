@@ -4,7 +4,6 @@
 
 - 母版：`moyue-icon.png`，透明背景 PNG。
 - Windows 资源：`../src/moyue.ico`，包含 16、20、24、32、40、48、64、96、128、256 像素的 RGBA 图像。
-- 上一版：`moyue-icon-previous.png`、`../src/moyue-previous.ico`。
 - 重新封装：`python tools/package_icon.py assets/moyue-icon.png src/moyue.ico`。
 
 ## 生成提示词
