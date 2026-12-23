@@ -1,0 +1,11 @@
+# Exclude vendored libraries, tests, and build helper scripts from GitHub's Languages bar.
+third_party/** linguist-vendored
+assets/web/prism-bundle.js linguist-vendored
+assets/web/*.min.* linguist-vendored
+assets/web/katex/** linguist-vendored
+tests/** linguist-vendored
+tools/** linguist-vendored
+installer/ChineseSimplified.isl linguist-vendored
+
+# Keep pure-define resource header grouped with C++.
+src/resource.h linguist-language=C++
