@@ -190,13 +190,11 @@
     .toastui-editor-contents [data-language^="raw-"] pre, .toastui-editor-contents pre[data-language^="raw-"] { background:var(--raw-bg); border-color:var(--raw-border); }
     .md-preview-source-hidden { display:none !important; }
     .toastui-editor-contents img { display:block; max-width:100%; height:auto; margin:1em auto; }
-    .mermaid-preview { position:relative; margin:-.35em 0 1.2em; padding:14px 16px; overflow:auto; text-align:center; border:1px solid var(--line); border-radius:8px; background:var(--bg); user-select:none; transition:border-color .15s ease, background-color .15s ease; }
+    .mermaid-preview { position:relative; margin:-.35em 0 1.2em; padding:14px 16px; overflow:auto; text-align:center; border:1px solid var(--line); border-radius:8px; background:var(--bg); user-select:none; }
     .md-preview-interactive { cursor:pointer; }
     .mermaid-preview.md-preview-interactive:not(.error) { border-color:transparent; }
-    .html-preview.md-preview-interactive { position:relative; border:1px solid transparent; border-radius:6px; transition:border-color .15s ease; }
+    .html-preview.md-preview-interactive { border:1px solid transparent; border-radius:6px; }
     .md-preview-solo { margin:.6em 0 1.2em; }
-    .mermaid-preview.md-preview-interactive:not(.error):hover, .html-preview.md-preview-interactive:hover { border-color:var(--line); }
-    .md-preview-solo:not(.error):hover::after { content:"点击编辑"; position:absolute; top:6px; right:8px; padding:1px 7px; border-radius:4px; background:var(--btn-hover); color:var(--muted); font:12px/1.5 "Segoe UI","Microsoft YaHei",sans-serif; pointer-events:none; }
     .mermaid-preview svg { max-width:100%; height:auto; }
     .mermaid-preview.pending { color:var(--muted); font-size:13px; }
     .mermaid-preview.error { color:var(--code-ink); font-size:13px; text-align:left; white-space:pre-wrap; background:var(--err-bg); border-color:var(--err-border); }
@@ -231,7 +229,7 @@
       html,body,#app,#main,#editor-wrap,#editor,#readonly-view,#readonly-body,.toastui-editor-defaultUI,.toastui-editor-main,.toastui-editor-main-container,.toastui-editor-ww-container,.toastui-editor-ww-container>*,.toastui-editor-contents { display:block !important; height:auto !important; max-height:none !important; overflow:visible !important; position:static !important; }
       #app.readonly #editor { display:none !important; }
       .toastui-editor-contents,#readonly-body { padding:0 !important; }
-      .md-hide,.md-toc-source,.md-preview-source-hidden,.md-preview-interactive::after { display:none !important; }
+      .md-hide,.md-toc-source,.md-preview-source-hidden { display:none !important; }
       .mermaid-preview,.html-preview { border-color:transparent !important; }
       pre,table,img,.mermaid-preview,.html-preview,blockquote { break-inside:avoid; }
     }
@@ -501,7 +499,6 @@
               if(collapsible) {
                 box.classList.add('md-preview-interactive');
                 if(collapsed && !hasError) box.classList.add('md-preview-solo');
-                box.title='点击编辑源码';
                 box.onmousedown=event=>{
                   if(event.button!==0) return;
                   if(language==='raw-html' && (event.ctrlKey || event.metaKey) && event.target.closest('a[href]')) return;
