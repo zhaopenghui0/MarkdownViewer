@@ -1,4 +1,4 @@
-# 墨阅 Markdown
+# 墨阅
 
 Windows 本地 Markdown 查看与编辑器。当前版本使用原生 Win32 外壳承载 WebView2，并以 TOAST UI Editor 提供所见即所得编辑。
 

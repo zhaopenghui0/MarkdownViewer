@@ -27,7 +27,7 @@
 namespace {
 
 constexpr wchar_t kClassName[] = L"MoYueWebViewMarkdown";
-constexpr wchar_t kAppName[] = L"墨阅 Markdown";
+constexpr wchar_t kAppName[] = L"墨阅";
 constexpr UINT kSendDocumentMessage = WM_APP + 1;
 
 // WebView2 runs several helper processes.  The editor only renders text, so
@@ -777,7 +777,7 @@ public:
             }
             break;
         case IDM_ABOUT:
-            ShowDialog(L"about", L"墨阅 Markdown",
+            ShowDialog(L"about", L"墨阅",
                        L"轻巧、流畅的本地 Markdown 查看与编辑器。\n基于 Win32 + WebView2 与 TOAST UI Editor 构建。",
                        L"[{\"id\":\"ok\",\"label\":\"好的\",\"style\":\"primary\"}]", {});
             break;

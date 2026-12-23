@@ -307,7 +307,7 @@
       <div id="editor-wrap">
         <div id="editor"></div>
         <div id="readonly-view" class="toastui-editor-contents" tabindex="-1"><div id="readonly-banner"><span>只读预览模式（大文件快速打开）</span><button id="readonly-edit" type="button">切换为编辑模式</button></div><div id="readonly-body"></div></div>
-        <div id="welcome"><div class="welcome-card"><h1>墨阅 Markdown</h1><p>轻量的本地 Markdown 编辑器</p><div class="welcome-actions"><button id="welcome-new" type="button">新建文档</button><button id="welcome-open" type="button">打开文件…</button></div><div id="welcome-recent"></div><p class="welcome-tip">Ctrl+N 新建 · Ctrl+O 打开 · Ctrl+S 保存 · Ctrl+F 查找<br>也可以把 .md 文件拖进窗口</p></div></div>
+        <div id="welcome"><div class="welcome-card"><h1>墨阅</h1><p>轻量的本地 Markdown 编辑器</p><div class="welcome-actions"><button id="welcome-new" type="button">新建文档</button><button id="welcome-open" type="button">打开文件…</button></div><div id="welcome-recent"></div><p class="welcome-tip">Ctrl+N 新建 · Ctrl+O 打开 · Ctrl+S 保存 · Ctrl+F 查找<br>也可以把 .md 文件拖进窗口</p></div></div>
         <div id="findbar"><input id="find-input" type="text" placeholder="查找" spellcheck="false"><span id="find-status"></span><button id="find-prev" type="button" title="上一个 (Shift+Enter)">↑</button><button id="find-next" type="button" title="下一个 (Enter)">↓</button><button id="find-close" type="button" title="关闭 (Esc)">×</button></div>
       </div>
     </main>
@@ -1758,7 +1758,7 @@
         {label:'重新载入文件', when:()=>!!currentDocPath, action:()=>post('command:reload')}
       ]},
       {label:'帮助', items:[
-        {label:'关于墨阅 Markdown', action:()=>post('command:about')}
+        {label:'关于墨阅', action:()=>post('command:about')}
       ]}
     ];
     function closeMenus() {
@@ -1831,7 +1831,7 @@
       activeDialog=options;
       const kind=DIALOG_ICONS[options.kind] ? options.kind : 'info';
       const icon=byId('dialog-icon'); icon.className='dialog-icon '+kind; icon.innerHTML=DIALOG_ICONS[kind];
-      byId('dialog-title').textContent=options.title||'墨阅 Markdown';
+      byId('dialog-title').textContent=options.title||'墨阅';
       byId('dialog-message').textContent=options.message||'';
       const actions=byId('dialog-actions'); actions.textContent='';
       let focusTarget=null;
