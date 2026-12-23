@@ -47,7 +47,7 @@ if (Test-Stale $resourceObject (Src "app.rc", "resource.h", "app.manifest", "moy
 
 & $compilerPath "-mwindows" "-municode" "-static" "-static-libgcc" "-static-libstdc++" `
     $mainObject $formatterObject $resourceObject -o $outputFile `
-    "-lcomctl32" "-lcomdlg32" "-lshell32" "-lole32" "-luuid" "-lgdi32" "-luser32" "-ladvapi32"
+    "-lcomctl32" "-lcomdlg32" "-lshell32" "-lole32" "-luuid" "-lgdi32" "-luser32" "-ladvapi32" "-ldwmapi"
 if ($LASTEXITCODE -ne 0) { throw "Link failed" }
 
 # Copy the resource contents, not the enclosing web directory.  Otherwise a

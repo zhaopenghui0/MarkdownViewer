@@ -3,6 +3,7 @@
 
 #include <windows.h>
 #include <commdlg.h>
+#include <dwmapi.h>
 #include <shellapi.h>
 #include <objbase.h>
 #include <initguid.h>
@@ -482,9 +483,9 @@ public:
         bool maximized = false;
         RestoreWindowRect(x, y, width, height, maximized);
         hwnd_ = CreateWindowExW(0, kClassName, kAppName, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-                                x, y, width, height, nullptr, BuildMenu(), instance, this);
+                                x, y, width, height, nullptr, nullptr, instance, this);
         if (!hwnd_) return false;
-        UpdateMenuState();
+        ApplyTitleBarTheme();
         // WebView2 is hosted inside this window, but Explorer still delivers
         // an HDROP to the top-level owner when it is explicitly registered.
         DragAcceptFiles(hwnd_, TRUE);
@@ -655,6 +656,7 @@ public:
         } else if (message.rfind(L"theme:", 0) == 0) {
             theme_ = message.substr(std::size(L"theme:") - 1) == L"dark" ? L"dark" : L"light";
             WritePrivateProfileStringW(L"View", L"Theme", theme_.c_str(), SettingsPath().c_str());
+            ApplyTitleBarTheme();
         } else if (message.rfind(L"list-dir-root:", 0) == 0) {
             SendDirListing(message.substr(std::size(L"list-dir-root:") - 1), true);
         } else if (message.rfind(L"list-dir:", 0) == 0) {
@@ -684,6 +686,12 @@ public:
             else if (action == L"next-tab") CycleTab(1);
             else if (action == L"prev-tab") CycleTab(-1);
             else if (action == L"print") PrintDocument();
+            else if (action == L"export-html") ExportHtml();
+            else if (action == L"export-pdf") ExportPdf();
+            else if (action == L"paste") PasteFromClipboard();
+            else if (action == L"reload") Command(IDM_RELOAD);
+            else if (action == L"about") Command(IDM_ABOUT);
+            else if (action == L"exit") SendMessageW(hwnd_, WM_CLOSE, 0, 0);
             else if (action == L"zoom-in") Zoom(0.1);
             else if (action == L"zoom-out") Zoom(-0.1);
             else if (action == L"zoom-reset") Zoom(0.0);
@@ -857,44 +865,17 @@ private:
         }
     }
 
-    HMENU BuildMenu() {
-        HMENU menu = CreateMenu();
-        HMENU file = CreatePopupMenu();
-        AppendMenuW(file, MF_STRING, IDM_NEW, L"新建(&N)\tCtrl+N");
-        AppendMenuW(file, MF_STRING, IDM_OPEN, L"打开(&O)\tCtrl+O");
-        AppendMenuW(file, MF_STRING, IDM_SAVE, L"保存(&S)\tCtrl+S");
-        AppendMenuW(file, MF_STRING, IDM_SAVE_AS, L"另存为(&A)\tCtrl+Shift+S");
-        AppendMenuW(file, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(file, MF_STRING, IDM_EXPORT_HTML, L"导出为 HTML(&H)…");
-        AppendMenuW(file, MF_STRING, IDM_EXPORT_PDF, L"导出为 PDF(&D)…");
-        AppendMenuW(file, MF_STRING, IDM_PRINT, L"打印(&P)…\tCtrl+P");
-        AppendMenuW(file, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(file, MF_STRING, IDM_EXIT, L"退出(&X)");
-        HMENU edit = CreatePopupMenu();
-        AppendMenuW(edit, MF_STRING, IDM_UNDO, L"撤销\tCtrl+Z");
-        AppendMenuW(edit, MF_STRING, IDM_REDO, L"重做\tCtrl+Y");
-        AppendMenuW(edit, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(edit, MF_STRING, IDM_CUT, L"剪切\tCtrl+X");
-        AppendMenuW(edit, MF_STRING, IDM_COPY, L"复制\tCtrl+C");
-        AppendMenuW(edit, MF_STRING, IDM_PASTE, L"粘贴\tCtrl+V");
-        AppendMenuW(edit, MF_STRING, IDM_SELECT_ALL, L"全选\tCtrl+A");
-        AppendMenuW(edit, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(edit, MF_STRING, IDM_FIND, L"查找\tCtrl+F");
-        AppendMenuW(edit, MF_STRING, IDM_FORMAT_CODE, L"格式化代码块\tCtrl+Alt+L");
-        HMENU view = CreatePopupMenu();
-        AppendMenuW(view, MF_STRING, IDM_TOGGLE_OUTLINE, L"显示/隐藏侧栏");
-        AppendMenuW(view, MF_STRING, IDM_TOGGLE_THEME, L"切换深色模式");
-        AppendMenuW(view, MF_STRING, IDM_ZOOM_IN, L"放大\tCtrl++");
-        AppendMenuW(view, MF_STRING, IDM_ZOOM_OUT, L"缩小\tCtrl+-");
-        AppendMenuW(view, MF_STRING, IDM_ZOOM_RESET, L"实际大小\tCtrl+0");
-        AppendMenuW(view, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(view, MF_STRING, IDM_RELOAD, L"重新载入文件");
-        HMENU help = CreatePopupMenu(); AppendMenuW(help, MF_STRING, IDM_ABOUT, L"关于");
-        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(file), L"文件(&F)");
-        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(edit), L"编辑(&E)");
-        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(view), L"视图(&V)");
-        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(help), L"帮助(&H)");
-        return menu;
+    void ApplyTitleBarTheme() {
+        if (!hwnd_) return;
+        constexpr DWORD kDwmDarkMode = 20;      // DWMWA_USE_IMMERSIVE_DARK_MODE
+        constexpr DWORD kDwmCaptionColor = 35;  // DWMWA_CAPTION_COLOR (Win11)
+        constexpr DWORD kDwmTextColor = 36;     // DWMWA_TEXT_COLOR (Win11)
+        const BOOL dark = (theme_ == L"dark") ? TRUE : FALSE;
+        DwmSetWindowAttribute(hwnd_, kDwmDarkMode, &dark, sizeof(dark));
+        const COLORREF caption = dark ? RGB(0x16, 0x19, 0x1f) : RGB(0xf4, 0xf5, 0xf7);
+        const COLORREF text = dark ? RGB(0xe4, 0xe7, 0xee) : RGB(0x25, 0x2a, 0x34);
+        DwmSetWindowAttribute(hwnd_, kDwmCaptionColor, &caption, sizeof(caption));
+        DwmSetWindowAttribute(hwnd_, kDwmTextColor, &text, sizeof(text));
     }
 
     void StartWebView() {
@@ -1168,21 +1149,7 @@ private:
         UpdateTitle();
         if (!path_.empty()) MapDocumentFolder();
     }
-    void UpdateMenuState() {
-        if (!hwnd_) return;
-        HMENU menu = GetMenu(hwnd_);
-        if (!menu) return;
-        auto enable = [&](UINT id, bool on) { EnableMenuItem(menu, id, MF_BYCOMMAND | (on ? MF_ENABLED : MF_GRAYED)); };
-        const bool editable = !readOnly_ && !loadFailed_ && !showWelcome_;
-        enable(IDM_SAVE, editable);
-        enable(IDM_SAVE_AS, editable);
-        enable(IDM_UNDO, editable);
-        enable(IDM_REDO, editable);
-        enable(IDM_CUT, editable);
-        enable(IDM_PASTE, editable);
-        enable(IDM_FORMAT_CODE, editable);
-        enable(IDM_RELOAD, !path_.empty());
-    }
+    void UpdateMenuState() {}
     std::wstring TabsJson() {
         SyncActiveTab();
         std::wstring json = L"[";
