@@ -4,6 +4,12 @@
 
 无广告、无账号、无联网依赖，所有文档均在本地处理。基于原生 Win32 + WebView2 与 TOAST UI Editor 构建，兼顾所见即所得的简洁阅读体验与低内存占用。
 
+## 界面预览
+
+| 浅色模式 | 深色模式 |
+| --- | --- |
+| ![墨阅浅色模式](assets/screenshots/light.png) | ![墨阅深色模式](assets/screenshots/dark.png) |
+
 ---
 
 ## 下载与安装
@@ -13,14 +19,14 @@
 - Microsoft Edge WebView2 Runtime（Windows 11 已自带；缺失时安装向导会提示前往微软官方页面下载）
 
 ### 安装版（推荐）
-下载并运行安装包 `MoYue-Setup-1.0.0-x64.exe`（约 4 MB）：
+前往 **[Releases 最新版下载](https://github.com/zhaopenghui0/MarkdownViewer/releases/latest)**，下载并运行 `MoYue-Setup-1.0.0-x64.exe`（约 4.04 MB）：
 - 支持选择安装模式：**仅为我安装（免管理员）** 或 **为所有用户安装**，并可自由选择安装目录，后续升级自动复用原目录。
 - 可选创建桌面快捷方式及为 `.md` / `.markdown` 添加右键菜单「使用墨阅打开」。
 - 安装完成页可勾选 **「设为 .md / .markdown 默认打开方式」**；Windows 10/11 若已绑定其他默认软件，点击「完成」后会自动打开系统“默认应用”供一键确认。
 - 卸载时会检测并提示先关闭运行中的「墨阅」窗口，彻底清理程序文件、注册表与快捷方式，仅保留 `%LOCALAPPDATA%\MoYueMarkdown` 中的历史记录与偏好设置。
 
 ### 绿色便携版
-解压包含 `MoYueMarkdown.exe`、`WebView2Loader.dll` 和 `web\` 的目录，直接运行 `MoYueMarkdown.exe` 即可使用。如需将设置、历史记录与缓存保存在自定义目录，可设置环境变量 `MOYUE_DATA_DIR`。
+在 **[Releases 最新版下载](https://github.com/zhaopenghui0/MarkdownViewer/releases/latest)** 下载 `MoYue-1.0.0-win-x64-portable.zip`（约 2.39 MB），解压后运行 `MoYue\MoYueMarkdown.exe` 即可使用。如需将设置、历史记录与缓存保存在自定义目录，可设置环境变量 `MOYUE_DATA_DIR`。
 
 ---
 
