@@ -44,6 +44,14 @@ Windows 本地 Markdown 查看与编辑器。当前版本使用原生 Win32 外�
 
 输出为 `dist\MoYueMarkdown.exe`。构建会将 `assets\web` 复制到 `dist\web`，并部署所需的 `WebView2Loader.dll`。
 
+如需生成 Windows 安装包（需先安装 Inno Setup 6：`winget install JRSoftware.InnoSetup`）：
+
+```powershell
+.\build.ps1 -Installer
+```
+
+输出为 `dist\installer\MoYue-Setup-1.0.0-x64.exe`（可用 `-AppVersion` 指定版本号）。安装时支持选择安装模式（仅当前用户免管理员 / 所有用户）和自定义安装目录，升级时自动复用原目录；安装完成页可勾选将「墨阅」设为 `.md` / `.markdown` 默认打开方式（Windows 10/11 若已绑定其他软件，会打开系统“默认应用”供一键确认），卸载时干净清理注册表与快捷方式并保留 `%LOCALAPPDATA%\MoYueMarkdown` 中的历史与设置。
+
 运行下面的命令可测试代码块格式化器：
 
 ```powershell
@@ -72,3 +80,4 @@ npm run test:native
 - `assets\web\protect.js`：特殊 Markdown 语法的原样保护与还原。
 - `assets\web\katex\`、`assets\web\mermaid.min.js`、`assets\web\prism-bundle.js`：按需加载的公式/图表渲染与语法高亮资源。
 - `src\app.rc`、`src\moyue.ico`：应用程序资源。
+- `installer\moyue.iss`、`installer\ChineseSimplified.isl`：Inno Setup 6 安装包脚本与简体中文语言文件。

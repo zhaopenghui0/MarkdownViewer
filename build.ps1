@@ -3,7 +3,10 @@ param(
     [string]$Configuration = "Release",
     [ValidatePattern('^[^\\/:*?"<>|]+\.exe$')]
     [string]$OutputName = "MoYueMarkdown.exe",
-    [string]$Compiler = ""
+    [string]$Compiler = "",
+    [switch]$Installer,
+    [string]$AppVersion = "1.0.0",
+    [string]$IsccPath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -68,3 +71,29 @@ if (-not (Test-Path -LiteralPath $loaderDestination) -or
 }
 
 Write-Host "Build complete: $outputFile"
+
+if ($Installer) {
+    $iscc = $null
+    if ($IsccPath -and (Test-Path -LiteralPath $IsccPath)) {
+        $iscc = (Resolve-Path -LiteralPath $IsccPath).Path
+    } else {
+        $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+        if ($cmd) { $iscc = $cmd.Source }
+    }
+    if (-not $iscc) {
+        $candidates = @(
+            (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+        )
+        foreach ($candidate in $candidates) {
+            if ($candidate -and (Test-Path -LiteralPath $candidate)) { $iscc = $candidate; break }
+        }
+    }
+    if (-not $iscc) { throw "ISCC.exe was not found. Install Inno Setup 6 (winget install JRSoftware.InnoSetup)." }
+    $issFile = Join-Path $projectRoot "installer\moyue.iss"
+    & $iscc "/DAppVersion=$AppVersion" $issFile
+    if ($LASTEXITCODE -ne 0) { throw "Installer packaging failed" }
+    $setupFile = Join-Path $outputRoot "installer\MoYue-Setup-$AppVersion-x64.exe"
+    Write-Host "Installer complete: $setupFile"
+}
