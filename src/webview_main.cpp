@@ -483,6 +483,7 @@ public:
         hwnd_ = CreateWindowExW(0, kClassName, kAppName, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                                 x, y, width, height, nullptr, BuildMenu(), instance, this);
         if (!hwnd_) return false;
+        UpdateMenuState();
         // WebView2 is hosted inside this window, but Explorer still delivers
         // an HDROP to the top-level owner when it is explicitly registered.
         DragAcceptFiles(hwnd_, TRUE);
@@ -519,15 +520,15 @@ public:
     void NewDocument() {
         if (openInFlight_) return;
         openInFlight_ = true;
-        CaptureOutgoingAndRun([this]() {
+        auto release = [this]() { openInFlight_ = false; PumpOpenQueue(); };
+        CaptureOutgoingAndRun([this, release]() {
             SyncActiveTab();
             TabState fresh{nextTabId_++, L"", L"", false, false, false, false, false, false, 0};
             tabs_.push_back(std::move(fresh));
             ActivateTab(tabs_.back().id);
             QueueDocument();
-            openInFlight_ = false;
-            PumpOpenQueue();
-        });
+            release();
+        }, release);
     }
 
     void OnEnvironment(HRESULT result, ICoreWebView2Environment* environment) {
@@ -1191,8 +1192,16 @@ private:
         QueueDocument();
     }
     void SwitchToTab(int id, std::function<void()> onDone = {}) {
+        const bool ownLock = !onDone;
+        if (ownLock && openInFlight_) return;
         if (id == activeTabId_ || FindTabIndex(id) < 0) { if (onDone) onDone(); return; }
-        CaptureOutgoingAndRun([this, id, onDone]() { OpenTabFromState(id); if (onDone) onDone(); }, onDone);
+        if (ownLock) {
+            openInFlight_ = true;
+            auto release = [this]() { openInFlight_ = false; PumpOpenQueue(); };
+            CaptureOutgoingAndRun([this, id, release]() { OpenTabFromState(id); release(); }, release);
+            return;
+        }
+        CaptureOutgoingAndRun([this, id, onDone]() { OpenTabFromState(id); onDone(); }, onDone);
     }
     void CycleTab(int delta) {
         if (tabs_.size() < 2) return;

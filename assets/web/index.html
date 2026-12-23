@@ -1297,7 +1297,7 @@
           html.push('<div class="html-preview">'+tmp.innerHTML+'</div>'); continue;
         }
         const para=[];
-        while(i<end && lines[i].trim()!=='' && !/^\s*(?:#{1,6}\s|`{3,}|~{3,}|>\s?|(?:[-*+]|\d+[.)])\s+|\$\$|\[toc\]\s*$|\[\^[^\]\n]+\]:|\[[^\]\n]+\]:\s*\S|(?:[-*_]\s*){3,}$)/i.test(lines[i])) {
+        while(i<end && lines[i].trim()!=='' && !/^\s*(?:#{1,6}\s|`{3,}|~{3,}|>\s?|(?:[-*+]|\d+[.)])\s+|\$\$|\[toc\]\s*$|\[\^[^\]\n]+\]:|\[[^\]\n]+\]:\s*\S|(?:[-*_]\s*){3,}$|<(?:div|details|table|figure|p|center|section|blockquote|hr)\b)/i.test(lines[i])) {
           if(lines[i].includes('|') && i+1<end && lines[i+1].includes('-') && tableSeparatorLine.test(lines[i+1])) break;
           para.push(lines[i]); i++;
         }
@@ -1537,7 +1537,7 @@
     // commands are routed back to the native side.
     const post=message=>chrome.webview.postMessage(message);
     const ctrlShortcuts={
-      n:()=>post('command:new'), o:()=>post('command:open'), w:()=>post('close-tab:'+activeTabId), f:openFind, y:()=>editor.exec('redo'), p:()=>post('command:print'),
+      n:()=>post('command:new'), o:()=>post('command:open'), w:()=>post('close-tab:'+activeTabId), f:openFind, y:()=>{ if(!readOnlyMode && !loadFailed) editor.exec('redo'); }, p:()=>post('command:print'),
       s:event=>post(event.shiftKey?'command:save-as':'command:save'),
       '=':()=>post('command:zoom-in'), '+':()=>post('command:zoom-in'),
       '-':()=>post('command:zoom-out'), '_':()=>post('command:zoom-out'), '0':()=>post('command:zoom-reset')
@@ -1591,7 +1591,8 @@
       renderWelcome(data.welcome); renderTabs(data.tabs,data.activeTabId); renderOutline(true);
       if(byId('sidebar').classList.contains('show-files') && currentDocPath) {
         const docDir=parentDirPath(currentDocPath), norm=s=>String(s||'').replace(/[\\/]+$/,'').toLowerCase();
-        if(!treeRoot || (norm(docDir)!==norm(treeRoot) && !norm(docDir).startsWith(norm(treeRoot)+'\\')))
+        const rootNorm=norm(treeRoot), docNorm=norm(docDir);
+        if(!rootNorm || (docNorm!==rootNorm && !docNorm.startsWith(rootNorm+'\\')))
           chrome.webview.postMessage('list-dir-root:'+docDir);
         else renderFileTree();
       }
