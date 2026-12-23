@@ -37,6 +37,7 @@ UninstallDisplayName={#AppName}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+WizardSizePercent=100,100
 CloseApplications=yes
 CloseApplicationsFilter=MoYueMarkdown.exe,WebView2Loader.dll
 RestartApplications=no
@@ -141,12 +142,33 @@ begin
 end;
 
 procedure InitializeWizard();
+var
+  ShrinkX, ShrinkY: Integer;
 begin
+  { Keep the wizard compact instead of Inno Setup's tall default layout. }
+  ShrinkX := ScaleX(36);
+  ShrinkY := ScaleY(84);
+  WizardForm.ClientWidth := WizardForm.ClientWidth - ShrinkX;
+  WizardForm.ClientHeight := WizardForm.ClientHeight - ShrinkY;
+
+  { Re-fit Welcome / Finished banners and body labels for the compact height. }
+  WizardForm.WizardBitmapImage.Height := WizardForm.OuterNotebook.Height;
+  WizardForm.WizardBitmapImage2.Height := WizardForm.OuterNotebook.Height;
+  WizardForm.WelcomeLabel2.Width := WizardForm.WelcomePage.ClientWidth - WizardForm.WelcomeLabel2.Left - ScaleX(18);
+  WizardForm.FinishedLabel.Width := WizardForm.FinishedPage.ClientWidth - WizardForm.FinishedLabel.Left - ScaleX(18);
+
+  { Shift bottom-anchored controls inside the directory and start-menu pages. }
+  WizardForm.DiskSpaceLabel.Top := WizardForm.SelectDirPage.ClientHeight - WizardForm.DiskSpaceLabel.Height - ScaleY(8);
+  WizardForm.NoIconsCheck.Top := WizardForm.SelectProgramGroupPage.ClientHeight - WizardForm.NoIconsCheck.Height - ScaleY(8);
+
+  WizardForm.Left := WizardForm.Left + (ShrinkX div 2);
+  WizardForm.Top := WizardForm.Top + (ShrinkY div 2);
+
   DefaultMdCheckBox := TNewCheckBox.Create(WizardForm);
   DefaultMdCheckBox.Parent := WizardForm.FinishedPage;
   DefaultMdCheckBox.Left := WizardForm.RunList.Left;
   DefaultMdCheckBox.Top := WizardForm.RunList.Top + ScaleY(28);
-  DefaultMdCheckBox.Width := WizardForm.RunList.Width;
+  DefaultMdCheckBox.Width := WizardForm.FinishedPage.ClientWidth - WizardForm.RunList.Left - ScaleX(14);
   DefaultMdCheckBox.Height := ScaleY(20);
   DefaultMdCheckBox.Caption := '设为 .md / .markdown 默认打开方式';
   DefaultMdCheckBox.Checked := False;
@@ -155,11 +177,11 @@ begin
   DefaultMdHintLabel.Parent := WizardForm.FinishedPage;
   DefaultMdHintLabel.Left := DefaultMdCheckBox.Left + ScaleX(18);
   DefaultMdHintLabel.Top := DefaultMdCheckBox.Top + ScaleY(22);
-  DefaultMdHintLabel.Width := WizardForm.RunList.Width - ScaleX(18);
+  DefaultMdHintLabel.Width := DefaultMdCheckBox.Width - ScaleX(18);
   DefaultMdHintLabel.AutoSize := False;
   DefaultMdHintLabel.WordWrap := True;
-  DefaultMdHintLabel.Height := ScaleY(48);
-  DefaultMdHintLabel.Caption := '不勾选时仍可在右键“打开方式”中选择“墨阅”；若系统已绑定其他默认软件，点“完成”后会打开默认应用设置供确认。';
+  DefaultMdHintLabel.Height := ScaleY(36);
+  DefaultMdHintLabel.Caption := '若系统已绑定其他默认软件，点“完成”后会打开默认应用设置供确认。';
   DefaultMdHintLabel.Font.Color := clGrayText;
 end;
 
@@ -169,12 +191,21 @@ var
 begin
   if (CurPageID = wpFinished) and Assigned(DefaultMdCheckBox) then
   begin
+    { Use a concise summary so both checkboxes and the hint fit comfortably. }
+    WizardForm.FinishedLabel.AutoSize := False;
+    WizardForm.FinishedLabel.WordWrap := True;
+    WizardForm.FinishedLabel.Caption := '墨阅已安装完成，可点击“完成”退出安装向导。';
+    WizardForm.FinishedLabel.Height := ScaleY(24);
+    WizardForm.RunList.Top := WizardForm.FinishedLabel.Top + WizardForm.FinishedLabel.Height + ScaleY(10);
+    WizardForm.RunList.Width := WizardForm.FinishedPage.ClientWidth - WizardForm.RunList.Left - ScaleX(14);
     ItemCount := WizardForm.RunList.Items.Count;
     if ItemCount <= 1 then
-      WizardForm.RunList.Height := ScaleY(24)
+      WizardForm.RunList.Height := ScaleY(26)
     else
-      WizardForm.RunList.Height := ScaleY(ItemCount * 22 + 4);
-    DefaultMdCheckBox.Top := WizardForm.RunList.Top + WizardForm.RunList.Height + ScaleY(10);
+      WizardForm.RunList.Height := ScaleY(ItemCount * 24 + 4);
+    WizardForm.RunList.BringToFront;
+    WizardForm.RunList.Invalidate;
+    DefaultMdCheckBox.Top := WizardForm.RunList.Top + WizardForm.RunList.Height + ScaleY(6);
     DefaultMdHintLabel.Top := DefaultMdCheckBox.Top + ScaleY(22);
     DefaultMdCheckBox.Visible := not WizardSilent();
     DefaultMdHintLabel.Visible := not WizardSilent();
