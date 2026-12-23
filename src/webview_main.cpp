@@ -1603,9 +1603,16 @@ private:
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
+    // Named mutex lets the installer and uninstaller detect running windows
+    // without restricting the user to a single instance.
+    HANDLE appMutex = CreateMutexW(nullptr, FALSE, L"MoYueMarkdownRunning");
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     WebViewApp app;
-    if (!app.Create(instance, show)) return 1;
+    if (!app.Create(instance, show)) {
+        CoUninitialize();
+        if (appMutex) CloseHandle(appMutex);
+        return 1;
+    }
     int arguments = 0;
     LPWSTR* values = CommandLineToArgvW(GetCommandLineW(), &arguments);
     if (values && arguments > 1) app.OpenPath(values[1]);
@@ -1613,5 +1620,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0)) { TranslateMessage(&message); DispatchMessageW(&message); }
     CoUninitialize();
+    if (appMutex) CloseHandle(appMutex);
     return static_cast<int>(message.wParam);
 }

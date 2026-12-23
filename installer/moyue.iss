@@ -38,6 +38,7 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 WizardSizePercent=100,100
+AppMutex=MoYueMarkdownRunning,Global\MoYueMarkdownRunning
 CloseApplications=yes
 CloseApplicationsFilter=MoYueMarkdown.exe,WebView2Loader.dll
 RestartApplications=no
@@ -278,6 +279,28 @@ begin
   if RegQueryStringValue(HKA, 'Software\Classes\' + Ext, '', ProgId) and
      (CompareText(ProgId, '{#MarkdownProgId}') = 0) then
     RegDeleteValue(HKA, 'Software\Classes\' + Ext, '');
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  Result := True;
+  { Extra guard for instances started from builds prior to the named mutex. }
+  while FindWindowByClassName('MoYueWebViewMarkdown') <> 0 do
+  begin
+    if UninstallSilent() then
+    begin
+      Result := False;
+      Exit;
+    end;
+    if MsgBox(
+      '检测到“墨阅”正在运行。' + #13#10 +
+      '请先保存文档并关闭所有“墨阅”窗口，再点击“重试”继续卸载（以免残留正在占用的程序文件）。',
+      mbError, MB_RETRYCANCEL) <> IDRETRY then
+    begin
+      Result := False;
+      Exit;
+    end;
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
