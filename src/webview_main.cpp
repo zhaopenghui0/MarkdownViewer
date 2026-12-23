@@ -12,6 +12,7 @@
 #include <cwctype>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -612,14 +613,29 @@ public:
             // Saving is disabled in the page for this document, so the file on
             // disk cannot be overwritten with a half-loaded editor state.
             loadFailed_ = true; dirty_ = false; SyncActiveTab(); UpdateTitle(); UpdateMenuState();
-            MessageBoxW(hwnd_, L"该文档包含编辑器无法载入的内容。为保护原文件，本次已禁止保存。", kAppName, MB_ICONWARNING);
+            Notify(L"warning", L"无法载入此文档", L"文档中包含编辑器暂无法处理的内容。为保护原文件，本次已禁止保存。");
+            return;
+        }
+        if (message.rfind(L"dialog-result:", 0) == 0) {
+            const std::wstring payload = message.substr(std::size(L"dialog-result:") - 1);
+            const size_t colon = payload.find(L':');
+            if (colon != std::wstring::npos) {
+                const int id = _wtoi(payload.substr(0, colon).c_str());
+                const std::wstring action = payload.substr(colon + 1);
+                const auto it = dialogCallbacks_.find(id);
+                if (it != dialogCallbacks_.end()) {
+                    auto callback = std::move(it->second);
+                    dialogCallbacks_.erase(it);
+                    if (callback) callback(action);
+                }
+            }
             return;
         }
         if (message.rfind(L"export-html-ready:", 0) == 0) {
             const std::wstring target = pendingExportPath_;
             pendingExportPath_.clear();
             if (!target.empty() && !WriteTextFile(target, message.substr(std::size(L"export-html-ready:") - 1), false, false))
-                MessageBoxW(hwnd_, L"导出 HTML 失败。", kAppName, MB_ICONERROR);
+                Notify(L"error", L"导出 HTML 失败", L"没能写入目标文件，请检查路径、权限和磁盘空间。");
             return;
         }
         constexpr wchar_t format[] = L"format-code:";
@@ -680,7 +696,7 @@ public:
         // export) must never be written to disk as if it were the document.
         if (FAILED(result) || !json || json[0] != L'"') {
             afterSave_ = AfterSave::None;
-            MessageBoxW(hwnd_, L"无法从编辑器读取内容，未保存。", kAppName, MB_ICONERROR);
+            Notify(L"error", L"暂未保存", L"没能从编辑器读取到当前内容，原文件不会被改动。");
             return;
         }
         markdown_ = DecodeJsonString(json);
@@ -743,46 +759,64 @@ public:
         case IDM_ZOOM_IN: Zoom(0.1); break;
         case IDM_ZOOM_OUT: Zoom(-0.1); break;
         case IDM_ZOOM_RESET: Zoom(0.0); break;
-        case IDM_RELOAD: if (!path_.empty() && ConfirmDiscard(AfterSave::OpenPath, path_)) LoadPath(path_, true); break;
-        case IDM_ABOUT: MessageBoxW(hwnd_, L"墨阅 Markdown\nWebView2 WYSIWYG Markdown 编辑器", kAppName, MB_OK | MB_ICONINFORMATION); break;
+        case IDM_RELOAD:
+            if (!path_.empty()) {
+                if (!dirty_) LoadPath(path_, true);
+                else PromptUnsaved(path_, [this](const std::wstring& action) {
+                    if (action == L"discard") LoadPath(path_, true);
+                    else if (action == L"save") { afterSave_ = AfterSave::OpenPath; pendingPath_ = path_; Save(false); }
+                });
+            }
+            break;
+        case IDM_ABOUT:
+            ShowDialog(L"about", L"墨阅 Markdown",
+                       L"轻巧、流畅的本地 Markdown 查看与编辑器。\n基于 Win32 + WebView2 与 TOAST UI Editor 构建。",
+                       L"[{\"id\":\"ok\",\"label\":\"好的\",\"style\":\"primary\"}]", {});
+            break;
         }
     }
 
-    bool RequestClose() {
+    void BeginCloseAll() {
+        if (closingPromptActive_) return;
         SyncActiveTab();
-        for (;;) {
-            int dirtyIndex = -1;
-            if (dirty_) dirtyIndex = FindTabIndex(activeTabId_);
-            else {
-                for (size_t i = 0; i < tabs_.size(); ++i)
-                    if (tabs_[i].dirty) { dirtyIndex = static_cast<int>(i); break; }
+        int dirtyIndex = -1;
+        if (dirty_) dirtyIndex = FindTabIndex(activeTabId_);
+        else {
+            for (size_t i = 0; i < tabs_.size(); ++i)
+                if (tabs_[i].dirty) { dirtyIndex = static_cast<int>(i); break; }
+        }
+        if (dirtyIndex < 0) { DestroyWindow(hwnd_); return; }
+        const int tabId = tabs_[dirtyIndex].id;
+        const std::wstring tabPath = tabs_[dirtyIndex].path;
+        closingPromptActive_ = true;
+        PromptUnsaved(tabPath, [this, tabId](const std::wstring& action) {
+            closingPromptActive_ = false;
+            if (action == L"cancel") return;
+            const int idx = FindTabIndex(tabId);
+            if (idx < 0) { BeginCloseAll(); return; }
+            if (action == L"discard") {
+                tabs_[idx].dirty = false;
+                if (tabId == activeTabId_) dirty_ = false;
+                BeginCloseAll();
+                return;
             }
-            if (dirtyIndex < 0) return true;
-            TabState& tab = tabs_[dirtyIndex];
-            const std::wstring name = tab.path.empty() ? std::wstring(L"未命名文档") : FileName(tab.path);
-            const std::wstring prompt = name + L" 有未保存的修改，是否保存？";
-            const int choice = MessageBoxW(hwnd_, prompt.c_str(), kAppName, MB_YESNOCANCEL | MB_ICONQUESTION);
-            if (choice == IDCANCEL) return false;
-            if (choice == IDNO) {
-                tab.dirty = false;
-                if (tab.id == activeTabId_) dirty_ = false;
-                continue;
-            }
-            if (tab.id == activeTabId_) {
+            if (tabId == activeTabId_) {
                 afterSave_ = AfterSave::Close;
                 Save(false);
-                return false;
+                return;
             }
-            std::wstring target = tab.path;
-            if (target.empty() && !PromptSavePath(target)) return false;
-            if (!WriteTextFile(target, tab.text, tab.hadBom, tab.crlf)) {
-                MessageBoxW(hwnd_, (L"无法保存 " + name + L"。").c_str(), kAppName, MB_ICONERROR);
-                return false;
+            std::wstring target = tabs_[idx].path;
+            const std::wstring name = target.empty() ? std::wstring(L"未命名文档") : FileName(target);
+            if (target.empty() && !PromptSavePath(target)) return;
+            if (!WriteTextFile(target, tabs_[idx].text, tabs_[idx].hadBom, tabs_[idx].crlf)) {
+                Notify(L"error", L"保存失败", L"没能保存 " + name + L"，请检查路径、权限和磁盘空间。");
+                return;
             }
-            tab.path = target; tab.dirty = false; tab.text.clear(); tab.text.shrink_to_fit();
+            tabs_[idx].path = target; tabs_[idx].dirty = false;
+            tabs_[idx].text.clear(); tabs_[idx].text.shrink_to_fit();
             RememberHistory(target);
-            continue;
-        }
+            BeginCloseAll();
+        });
     }
 
     void SaveWindowState() {
@@ -817,7 +851,7 @@ private:
         case WM_COMMAND: app->Command(LOWORD(wParam)); return 0;
         case WM_DROPFILES: app->OpenDroppedFile(reinterpret_cast<HDROP>(wParam)); return 0;
         case kSendDocumentMessage: app->FlushDocument(); return 0;
-        case WM_CLOSE: if (app->RequestClose()) DestroyWindow(hwnd); return 0;
+        case WM_CLOSE: app->BeginCloseAll(); return 0;
         case WM_DESTROY: app->SaveWindowState(); PostQuitMessage(0); return 0;
         default: return DefWindowProcW(hwnd, message, wParam, lParam);
         }
@@ -897,19 +931,47 @@ private:
         return GetSaveFileNameW(&dialog) ? std::wstring(target.data()) : std::wstring();
     }
 
+    void ShowDialog(const std::wstring& kind, const std::wstring& title, const std::wstring& message,
+                    const std::wstring& buttonsJson, std::function<void(const std::wstring&)> callback) {
+        const int id = nextDialogId_++;
+        if (callback) dialogCallbacks_[id] = std::move(callback);
+        const std::wstring script = L"if(window.Moyue)window.Moyue.showDialog({id:" + std::to_wstring(id) +
+            L",kind:" + JsonString(kind) + L",title:" + JsonString(title) +
+            L",message:" + JsonString(message) + L",buttons:" + buttonsJson + L"});";
+        if (pageReady_ && webview_ && !documentPending_) Execute(script);
+        else queuedDialogs_.push_back(script);
+    }
+    void FlushDialogs() {
+        if (!pageReady_ || !webview_ || queuedDialogs_.empty()) return;
+        std::vector<std::wstring> batch;
+        batch.swap(queuedDialogs_);
+        for (const std::wstring& script : batch) Execute(script);
+    }
+    void Notify(const std::wstring& kind, const std::wstring& title, const std::wstring& message) {
+        ShowDialog(kind, title, message, L"[{\"id\":\"ok\",\"label\":\"知道了\",\"style\":\"primary\"}]", {});
+    }
+    void PromptUnsaved(const std::wstring& path, std::function<void(const std::wstring&)> callback) {
+        const std::wstring name = path.empty() ? std::wstring(L"未命名文档") : FileName(path);
+        ShowDialog(L"question", L"未保存的修改", name + L" 有尚未保存的改动，关闭前要保存吗？",
+                   L"[{\"id\":\"cancel\",\"label\":\"取消\",\"style\":\"secondary\"},"
+                   L"{\"id\":\"discard\",\"label\":\"不保存\",\"style\":\"danger\"},"
+                   L"{\"id\":\"save\",\"label\":\"保存\",\"style\":\"primary\"}]",
+                   std::move(callback));
+    }
+
     void PrintDocument() {
         if (auto webview16 = Query<ICoreWebView2_16>(webview_)) webview16->ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER);
-        else MessageBoxW(hwnd_, L"当前 WebView2 运行时不支持打印，请更新 Microsoft Edge WebView2 Runtime。", kAppName, MB_ICONINFORMATION);
+        else Notify(L"info", L"暂时无法打印", L"当前 WebView2 运行时不支持打印，请更新 Microsoft Edge WebView2 Runtime。");
     }
 
     void ExportPdf() {
         auto webview7 = Query<ICoreWebView2_7>(webview_);
-        if (!webview7) { MessageBoxW(hwnd_, L"当前 WebView2 运行时不支持导出 PDF。", kAppName, MB_ICONINFORMATION); return; }
+        if (!webview7) { Notify(L"info", L"暂时无法导出 PDF", L"当前 WebView2 运行时不支持导出 PDF，请更新运行时后再试。"); return; }
         const std::wstring target = ExportTarget(L"PDF 文件 (*.pdf)\0*.pdf\0", L"pdf");
         if (target.empty()) return;
         auto handler = MakeCallback<ICoreWebView2PrintToPdfCompletedHandler, HRESULT, BOOL>(
             [this](HRESULT hr, BOOL ok) {
-                if (FAILED(hr) || !ok) MessageBoxW(hwnd_, L"导出 PDF 失败。", kAppName, MB_ICONERROR);
+                if (FAILED(hr) || !ok) Notify(L"error", L"导出 PDF 失败", L"没能生成 PDF 文件，请检查路径、权限和磁盘空间。");
                 return S_OK;
             });
         webview7->PrintToPdf(target.c_str(), nullptr, handler.get());
@@ -1148,7 +1210,7 @@ private:
                 const int idx = FindTabIndex(outgoingId);
                 if (FAILED(hr) || !json || json[0] != L'"') {
                     if (idx >= 0 && tabs_[idx].dirty) {
-                        MessageBoxW(hwnd_, L"无法读取当前标签页内容，已取消操作以保护未保存的修改。", kAppName, MB_ICONERROR);
+                        Notify(L"error", L"已取消切换", L"没能读取当前标签页内容，为保护未保存的修改已留在当前页面。");
                         if (onAbort) onAbort();
                         return S_OK;
                     }
@@ -1181,7 +1243,7 @@ private:
             // Never load an empty editable document when the backing file is unreadable:
             // saving it would wipe out whatever is (or returns) on disk.
             loadFailed_ = true; dirty_ = false; SyncActiveTab(); UpdateTitle();
-            MessageBoxW(hwnd_, (L"无法重新读取文件，已禁止保存：\n" + path_).c_str(), kAppName, MB_ICONERROR);
+            Notify(L"error", L"无法重新读取文件", L"已禁止保存，以免覆盖原文件。\n" + path_);
             markdown_.clear();
         } else {
             loadFailed_ = false;
@@ -1231,26 +1293,27 @@ private:
         SyncActiveTab();
         const int idx = FindTabIndex(id);
         if (idx < 0) return;
-        TabState& tab = tabs_[idx];
-        if (!tab.dirty) { RemoveTabNow(id); return; }
-        const std::wstring name = tab.path.empty() ? std::wstring(L"未命名文档") : FileName(tab.path);
-        const int choice = MessageBoxW(hwnd_, (name + L" 有未保存的修改，是否保存？").c_str(),
-                                       kAppName, MB_YESNOCANCEL | MB_ICONQUESTION);
-        if (choice == IDCANCEL) return;
-        if (choice == IDNO) { RemoveTabNow(id); return; }
-        if (id == activeTabId_) {
-            closingTabId_ = id;
-            afterSave_ = AfterSave::CloseTab;
-            Save(false);
-            return;
-        }
-        std::wstring target = tab.path;
-        if (target.empty() && !PromptSavePath(target)) return;
-        if (!WriteTextFile(target, tab.text, tab.hadBom, tab.crlf)) {
-            MessageBoxW(hwnd_, L"无法保存文件，请检查路径、权限和磁盘空间。", kAppName, MB_ICONERROR);
-            return;
-        }
-        RemoveTabNow(id);
+        if (!tabs_[idx].dirty) { RemoveTabNow(id); return; }
+        const std::wstring tabPath = tabs_[idx].path;
+        PromptUnsaved(tabPath, [this, id](const std::wstring& action) {
+            if (action == L"cancel") return;
+            const int current = FindTabIndex(id);
+            if (current < 0) return;
+            if (action == L"discard") { RemoveTabNow(id); return; }
+            if (id == activeTabId_) {
+                closingTabId_ = id;
+                afterSave_ = AfterSave::CloseTab;
+                Save(false);
+                return;
+            }
+            std::wstring target = tabs_[current].path;
+            if (target.empty() && !PromptSavePath(target)) return;
+            if (!WriteTextFile(target, tabs_[current].text, tabs_[current].hadBom, tabs_[current].crlf)) {
+                Notify(L"error", L"保存失败", L"没能写入文件，请检查路径、权限和磁盘空间。");
+                return;
+            }
+            RemoveTabNow(id);
+        });
     }
     void SendDirListing(const std::wstring& dir, bool isRoot) {
         if (!webview_ || dir.empty()) {
@@ -1290,63 +1353,69 @@ private:
     }
 
     // ---- documents -----------------------------------------------------------
-    // Returns true when it is safe to replace the current document right now.
-    // "Save" answers return false: the action continues from SaveCurrentText().
-    bool ConfirmDiscard(AfterSave action, const std::wstring& path) {
-        if (!dirty_) return true;
-        const std::wstring prompt = (path_.empty() ? std::wstring(L"未命名文档") : FileName(path_)) +
-                                    L" 有未保存的修改，是否保存？";
-        const int choice = MessageBoxW(hwnd_, prompt.c_str(), kAppName, MB_YESNOCANCEL | MB_ICONQUESTION);
-        if (choice == IDCANCEL) return false;
-        if (choice == IDNO) return true;
-        afterSave_ = action; pendingPath_ = path;
-        Save(false);
-        return false;
-    }
-
     void LoadPath(const std::wstring& rawPath, bool replaceActive, std::function<void()> onDone = {}) {
         const std::wstring path = NormalizePath(rawPath);
-        LoadedText loaded;
-        switch (LoadTextFile(path, loaded)) {
+        auto loaded = std::make_shared<LoadedText>();
+        switch (LoadTextFile(path, *loaded)) {
         case LoadStatus::Unreadable:
-            MessageBoxW(hwnd_, L"无法读取该文件。", kAppName, MB_ICONERROR); if (onDone) onDone(); return;
+            Notify(L"error", L"打不开这个文件", L"没能读取文件内容，请检查文件是否仍存在或有读取权限。");
+            if (onDone) onDone();
+            return;
         case LoadStatus::BadEncoding:
-            MessageBoxW(hwnd_, L"无法识别该文件的文本编码，为避免损坏原文件，已取消打开。", kAppName, MB_ICONERROR); if (onDone) onDone(); return;
+            Notify(L"error", L"无法识别编码", L"为了避免损坏原文件，已取消打开。");
+            if (onDone) onDone();
+            return;
         case LoadStatus::Ok: break;
         }
-        if (loaded.legacyEncoding &&
-            MessageBoxW(hwnd_, L"该文件不是 UTF-8 编码，已按 GB18030 解码。\n保存时会转换为 UTF-8。是否继续打开？",
-                        kAppName, MB_YESNO | MB_ICONQUESTION) != IDYES) { if (onDone) onDone(); return; }
-        bool openReadOnly = false;
-        // Larger than ~500 KB: offer lightweight read-only preview first so it opens instantaneously.
-        if (loaded.text.size() > 500000) {
-            const double mb = static_cast<double>(loaded.text.size()) / 1000000.0;
-            wchar_t prompt[256]{};
-            swprintf_s(prompt, L"文件较大（约 %.2f MB），建议以只读预览模式打开（秒开、低内存）。\n\n是：只读预览（推荐）\n否：进入编辑模式（可能较慢）\n取消：放弃打开", mb);
-            const int choice = MessageBoxW(hwnd_, prompt, kAppName, MB_YESNOCANCEL | MB_ICONQUESTION);
-            if (choice == IDCANCEL) { if (onDone) onDone(); return; }
-            openReadOnly = (choice == IDYES);
-        }
-        auto applyLoaded = [this, path, replaceActive, openReadOnly, onDone, bom = loaded.bom, crlf = loaded.crlf, text = std::move(loaded.text)]() mutable {
-            SyncActiveTab();
-            const bool reuseCurrent = replaceActive || (path_.empty() && !dirty_ && showWelcome_);
-            if (!reuseCurrent) {
-                tabs_.push_back(TabState{nextTabId_++, L"", L"", false, false, false, false, false, false, 0});
-                activeTabId_ = tabs_.back().id;
-            }
-            path_ = path;
-            markdown_ = std::move(text);
-            hadBom_ = bom; crlf_ = crlf;
-            dirty_ = false; readOnly_ = openReadOnly; loadFailed_ = false; showWelcome_ = false; scrollTop_ = 0;
-            SyncActiveTab();
-            RememberHistory(path_);
-            UpdateTitle();
-            MapDocumentFolder();
-            QueueDocument();
-            if (onDone) onDone();
+        auto commit = [this, path, replaceActive, onDone, loaded](bool openReadOnly) {
+            auto applyLoaded = [this, path, replaceActive, openReadOnly, onDone, loaded]() {
+                SyncActiveTab();
+                const bool reuseCurrent = replaceActive || (path_.empty() && !dirty_ && showWelcome_);
+                if (!reuseCurrent) {
+                    tabs_.push_back(TabState{nextTabId_++, L"", L"", false, false, false, false, false, false, 0});
+                    activeTabId_ = tabs_.back().id;
+                }
+                path_ = path;
+                markdown_ = std::move(loaded->text);
+                hadBom_ = loaded->bom; crlf_ = loaded->crlf;
+                dirty_ = false; readOnly_ = openReadOnly; loadFailed_ = false; showWelcome_ = false; scrollTop_ = 0;
+                SyncActiveTab();
+                RememberHistory(path_);
+                UpdateTitle();
+                MapDocumentFolder();
+                QueueDocument();
+                if (onDone) onDone();
+            };
+            if (replaceActive || (path_.empty() && !dirty_ && showWelcome_)) applyLoaded();
+            else CaptureOutgoingAndRun(std::move(applyLoaded), onDone);
         };
-        if (replaceActive || (path_.empty() && !dirty_ && showWelcome_)) applyLoaded();
-        else CaptureOutgoingAndRun(std::move(applyLoaded), onDone);
+        auto checkSize = [this, onDone, loaded, commit]() {
+            if (loaded->text.size() <= 500000) { commit(false); return; }
+            const double mb = static_cast<double>(loaded->text.size()) / 1000000.0;
+            wchar_t title[128]{};
+            swprintf_s(title, L"文件有点大（约 %.2f MB）", mb);
+            ShowDialog(L"question", title, L"建议用只读预览打开，秒开且更省内存；也可以直接进入编辑。",
+                       L"[{\"id\":\"cancel\",\"label\":\"取消\",\"style\":\"secondary\"},"
+                       L"{\"id\":\"edit\",\"label\":\"进入编辑\",\"style\":\"secondary\"},"
+                       L"{\"id\":\"readonly\",\"label\":\"只读预览（推荐）\",\"style\":\"primary\"}]",
+                       [onDone, commit](const std::wstring& action) {
+                           if (action == L"readonly") commit(true);
+                           else if (action == L"edit") commit(false);
+                           else if (onDone) onDone();
+                       });
+        };
+        if (loaded->legacyEncoding) {
+            ShowDialog(L"warning", L"检测到 GB18030 编码",
+                       L"这个文件不是 UTF-8 编码，已按 GB18030 读取。\n保存时会转换为 UTF-8，要继续打开吗？",
+                       L"[{\"id\":\"cancel\",\"label\":\"取消\",\"style\":\"secondary\"},"
+                       L"{\"id\":\"ok\",\"label\":\"按 UTF-8 打开\",\"style\":\"primary\"}]",
+                       [onDone, checkSize](const std::wstring& action) {
+                           if (action == L"ok") checkSize();
+                           else if (onDone) onDone();
+                       });
+            return;
+        }
+        checkSize();
     }
 
     void ResetDocument() {
@@ -1365,9 +1434,12 @@ private:
         if (pageReady_) PostMessageW(hwnd_, kSendDocumentMessage, 0, 0);
     }
     void FlushDocument() {
-        if (!pageReady_ || !documentPending_) return;
-        documentPending_ = false;
-        SendDocument();
+        if (!pageReady_) return;
+        if (documentPending_) {
+            documentPending_ = false;
+            SendDocument();
+        }
+        FlushDialogs();
     }
     void SendDocument() {
         if (!webview_) return;
@@ -1414,7 +1486,7 @@ private:
         }
         DragFinish(drop);
         if (files.empty()) {
-            MessageBoxW(hwnd_, L"请拖入 .md 或 .markdown 文件。", kAppName, MB_ICONINFORMATION);
+            Notify(L"info", L"不支持的文件类型", L"请拖入 .md 或 .markdown 文件。");
             return;
         }
         for (const std::wstring& file : files) OpenPath(file);
@@ -1497,7 +1569,8 @@ private:
     void Save(bool saveAs) {
         if (readOnly_ || loadFailed_) {
             afterSave_ = AfterSave::None;
-            MessageBoxW(hwnd_, loadFailed_ ? L"当前文档无法读取或载入，为保护原文件已禁止保存。" : L"当前为只读预览模式，如需修改并保存请先点击“切换为编辑模式”。", kAppName, MB_ICONINFORMATION);
+            Notify(L"info", loadFailed_ ? L"已禁止保存" : L"当前为只读预览",
+                   loadFailed_ ? L"文档无法读取或载入，为保护原文件已禁止保存。" : L"如需修改并保存，请先点击顶部的“切换为编辑模式”。");
             return;
         }
         savePath_ = path_;
@@ -1514,7 +1587,7 @@ private:
     void SaveCurrentText() {
         const std::wstring target = savePath_;
         if (target.empty() || !WriteTextFile(target, markdown_, hadBom_, crlf_)) {
-            MessageBoxW(hwnd_, L"无法保存文件，请检查路径、权限和磁盘空间。", kAppName, MB_ICONERROR);
+            Notify(L"error", L"保存失败", L"没能写入文件，请检查路径、权限和磁盘空间。");
             afterSave_ = AfterSave::None;
             return;
         }
@@ -1534,7 +1607,7 @@ private:
         afterSave_ = AfterSave::None;
         const std::wstring next = pendingPath_;
         pendingPath_.clear();
-        if (action == AfterSave::Close) { if (RequestClose()) DestroyWindow(hwnd_); }
+        if (action == AfterSave::Close) BeginCloseAll();
         else if (action == AfterSave::CloseTab) { const int id = closingTabId_; closingTabId_ = -1; RemoveTabNow(id); }
         else if (action == AfterSave::OpenPath) LoadPath(next, true);
         else if (action == AfterSave::NewDocument) ResetDocument();
@@ -1549,12 +1622,13 @@ private:
     ICoreWebView2Environment* environment_{}; ICoreWebView2Controller* controller_{}; ICoreWebView2* webview_{};
     // markdown_ only holds text in transit (load -> editor, editor -> disk).
     std::wstring path_, markdown_, savePath_, pendingPath_, pendingExportPath_, theme_ = L"light";
-    std::vector<std::wstring> history_, openQueue_;
+    std::vector<std::wstring> history_, openQueue_, queuedDialogs_;
+    std::map<int, std::function<void(const std::wstring&)>> dialogCallbacks_;
     std::vector<TabState> tabs_;
     AfterSave afterSave_ = AfterSave::None;
-    int activeTabId_ = 1, nextTabId_ = 2, closingTabId_ = -1;
+    int activeTabId_ = 1, nextTabId_ = 2, closingTabId_ = -1, nextDialogId_ = 1;
     double scrollTop_ = 0;
-    bool dirty_ = false, pageReady_ = false, documentPending_ = false, openInFlight_ = false;
+    bool dirty_ = false, pageReady_ = false, documentPending_ = false, openInFlight_ = false, closingPromptActive_ = false;
     bool showWelcome_ = true, hadBom_ = false, crlf_ = false, readOnly_ = false, loadFailed_ = false;
 };
 

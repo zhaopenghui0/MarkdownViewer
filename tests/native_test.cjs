@@ -35,15 +35,10 @@ const powershell = script => spawnSync('powershell', ['-NoProfile', '-Command', 
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:`--remote-debugging-port=${port}`}, stdio:'ignore'});
   let browser;
   const title = () => powershell(`(Get-Process -Id ${app.pid} -ErrorAction SilentlyContinue).MainWindowTitle`);
-  // Press a button of the application's message box ("取消" / "否" ...) through UI Automation + BM_CLICK.
-  const pressDialog = pattern => powershell(`Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes;
-    Add-Type -Namespace Win32 -Name Native -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr hWnd, uint msg, System.IntPtr wParam, System.IntPtr lParam);';
-    $root=[Windows.Automation.AutomationElement]::RootElement;
-    $dialogCond=New-Object Windows.Automation.AndCondition(
-      (New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ClassNameProperty,'#32770')),
-      (New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ProcessIdProperty,${app.pid})));
-    $buttonCond=New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ClassNameProperty,'Button');
-    foreach($dialog in $root.FindAll('Descendants',$dialogCond)){ foreach($b in $dialog.FindAll('Descendants',$buttonCond)){ if($b.Current.Name -match '${pattern}'){ [Win32.Native]::PostMessage([IntPtr]$b.Current.NativeWindowHandle, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; 'pressed'; exit } } }`) === 'pressed';
+  const clickDialog = async (targetPage, buttonId) => {
+    await targetPage.waitForSelector('#dialog-overlay.show');
+    await targetPage.locator(`#dialog-actions .dialog-btn[data-dialog-btn="${buttonId}"]`).click();
+  };
   const pass = text => console.log('PASS: ' + text);
   try {
     const {chromium} = loadPlaywright();
@@ -126,47 +121,40 @@ const powershell = script => spawnSync('powershell', ['-NoProfile', '-Command', 
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
     pass('dark mode toggles in WebView2');
 
-    // Closing with unsaved edits prompts; Cancel keeps open, No exits without writing.
+    // Closing with unsaved edits prompts; Cancel keeps open, "不保存" exits without writing.
     const beforeClose = fs.readFileSync(other, 'utf8');
     powershell(`(Get-Process -Id ${app.pid}).CloseMainWindow() | Out-Null`);
-    await until(() => pressDialog('^(取消|Cancel)'), 'the unsaved-changes prompt (Cancel)', 8000);
-    await sleep(500);
+    await clickDialog(page, 'cancel');
+    await sleep(400);
     assert.equal(app.exitCode, null, 'Cancel keeps the application open');
     assert.ok(title().startsWith('* '), 'edits are still there after Cancel');
     powershell(`(Get-Process -Id ${app.pid}).CloseMainWindow() | Out-Null`);
-    await until(() => pressDialog('^(否|No)'), 'the unsaved-changes prompt (No)', 8000);
+    await clickDialog(page, 'discard');
     await until(() => app.exitCode !== null, 'the application to exit', 8000);
-    assert.equal(fs.readFileSync(other, 'utf8'), beforeClose, '"No" discards the edit without touching the file');
-    pass('closing with unsaved edits prompts; Cancel keeps the app, No exits without writing');
+    assert.equal(fs.readFileSync(other, 'utf8'), beforeClose, '"不保存" discards the edit without touching the file');
+    pass('closing with unsaved edits shows rounded dialog; Cancel keeps the app, 不保存 exits without writing');
     const settings = fs.readFileSync(path.join(work, 'data', 'settings.ini'), 'utf8');
     assert.match(settings, /Theme=dark/, 'theme saved on exit');
     pass('window state and theme are saved on exit');
 
-    // Second launch: "Yes" on unsaved prompt saves before closing, and >500 KB offers read-only preview.
+    // Second launch: >500 KB shows rounded read-only dialog right in WebView2.
     await sleep(1000);
     const bigDoc = path.join(work, 'big.md');
     fs.writeFileSync(bigDoc, '# 大文件\n\n' + '内容行 '.repeat(140000) + '\n', 'utf8');
     const port2 = port + 1;
     const app2 = spawn(exe, [bigDoc], {env:{...process.env, MOYUE_DATA_DIR:path.join(work, 'data'),
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:`--remote-debugging-port=${port2}`}, stdio:'ignore'});
-    const pressDialogFor = (pid, pattern) => powershell(`Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes;
-      Add-Type -Namespace Win32 -Name Native -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr hWnd, uint msg, System.IntPtr wParam, System.IntPtr lParam);';
-      $root=[Windows.Automation.AutomationElement]::RootElement;
-      $dialogCond=New-Object Windows.Automation.AndCondition(
-        (New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ClassNameProperty,'#32770')),
-        (New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ProcessIdProperty,${pid})));
-      $buttonCond=New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ClassNameProperty,'Button');
-      foreach($dialog in $root.FindAll('Descendants',$dialogCond)){ foreach($b in $dialog.FindAll('Descendants',$buttonCond)){ if($b.Current.Name -match '${pattern}'){ [Win32.Native]::PostMessage([IntPtr]$b.Current.NativeWindowHandle, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; 'pressed'; exit } } }`) === 'pressed';
     let browser2;
     try {
-      await until(() => pressDialogFor(app2.pid, '^(是|Yes)'), 'large-file read-only prompt (Yes)', 12000);
       for (let i = 0; i < 60 && !browser2; i++) {
         try { browser2 = await chromium.connectOverCDP(`http://127.0.0.1:${port2}`); } catch (error) { await sleep(300); }
       }
       const page2 = await until(() => browser2.contexts().flatMap(c => c.pages()).find(p => p.url().includes('moyue.local')), 'second editor page');
-      await page2.waitForFunction(() => document.getElementById('app').classList.contains('readonly') && document.getElementById('readonly-body').textContent.includes('大文件'), null, {timeout:15000});
+      await page2.waitForSelector('#dialog-overlay.show', {timeout:15000});
       await page2.waitForFunction(() => document.documentElement.dataset.theme === 'dark', null, {timeout:5000});
-      pass('large file (>500 KB) opens in lightweight read-only preview and restores dark theme');
+      await clickDialog(page2, 'readonly');
+      await page2.waitForFunction(() => document.getElementById('app').classList.contains('readonly') && document.getElementById('readonly-body').textContent.includes('大文件'), null, {timeout:15000});
+      pass('large file (>500 KB) shows dark-mode rounded dialog and opens read-only preview');
       const saveTarget = path.join(work, 'other.md');
       await browser2.close(); browser2 = null;
       spawnSync('taskkill', ['/PID', String(app2.pid), '/T', '/F']);
@@ -187,10 +175,10 @@ const powershell = script => spawnSync('powershell', ['-NoProfile', '-Command', 
         await page3.keyboard.type('已保存关闭');
         await until(() => powershell(`(Get-Process -Id ${app3.pid} -ErrorAction SilentlyContinue).MainWindowTitle`).startsWith('* '), 'dirty marker on app3');
         powershell(`(Get-Process -Id ${app3.pid}).CloseMainWindow() | Out-Null`);
-        await until(() => pressDialogFor(app3.pid, '^(是|Yes)'), 'save-on-close prompt (Yes)', 8000);
+        await clickDialog(page3, 'save');
         await until(() => app3.exitCode !== null, 'app3 to exit after saving', 8000);
-        assert.ok(fs.readFileSync(saveTarget, 'utf8').includes('已保存关闭'), 'Yes writes edits before closing');
-        pass('closing with unsaved edits and choosing Yes saves before exiting');
+        assert.ok(fs.readFileSync(saveTarget, 'utf8').includes('已保存关闭'), '保存 writes edits before closing');
+        pass('closing with unsaved edits and choosing 保存 saves before exiting');
       } finally {
         try { await browser3?.close(); } catch (error) { /* gone */ }
         if (app3.exitCode === null) spawnSync('taskkill', ['/PID', String(app3.pid), '/T', '/F']);

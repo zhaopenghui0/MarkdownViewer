@@ -358,6 +358,33 @@ const {openEditor} = require('./harness.cjs');
     await page.waitForFunction(() => messages.some(message => /^save-image:\d+:png:/.test(message)));
     pass('dropped image goes through the native save-image bridge');
 
+    // Rounded in-app modal dialog: renders buttons, traps Tab, Enter picks primary, Escape cancels.
+    await page.evaluate(() => {
+      messages.length = 0;
+      Moyue.showDialog({
+        id: 7, kind: 'question', title: '文件有点大（约 0.56 MB）',
+        message: '建议用只读预览打开，秒开且更省内存；也可以直接进入编辑。',
+        buttons: [
+          {id: 'cancel', label: '取消', style: 'secondary'},
+          {id: 'edit', label: '进入编辑', style: 'secondary'},
+          {id: 'readonly', label: '只读预览（推荐）', style: 'primary'}
+        ]
+      });
+    });
+    assert.equal(await page.locator('#dialog-overlay.show').count(), 1);
+    assert.equal(await page.locator('#dialog-actions .dialog-btn').count(), 3);
+    assert.equal(await page.evaluate(() => document.activeElement?.dataset.dialogBtn), 'readonly');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('#dialog-overlay.show').count(), 0);
+    assert.ok(await page.evaluate(() => messages.includes('dialog-result:7:cancel')));
+    await page.evaluate(() => {
+      messages.length = 0;
+      Moyue.showDialog({id: 8, kind: 'warning', title: '提示', message: '确认操作', buttons: [{id: 'cancel', label: '取消', style: 'secondary'}, {id: 'ok', label: '确认', style: 'primary'}]});
+    });
+    await page.keyboard.press('Enter');
+    assert.ok(await page.evaluate(() => messages.includes('dialog-result:8:ok')));
+    pass('rounded modal dialog renders, focuses primary button, and handles Enter/Escape');
+
     // Shortcuts reach the native side.
 
     await page.evaluate(() => { messages.length = 0; });
